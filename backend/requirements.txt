@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+sqlalchemy[asyncio]
+asyncpg
+pgvector
+redis
+pydantic-settings
+python-jose[cryptography]
+passlib[bcrypt]

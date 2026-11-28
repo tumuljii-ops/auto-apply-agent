@@ -1,0 +1,11 @@
+# Secrets (Kabhi GitHub pe mat bhejna!)
+.env
+
+# Python Virtual Environment & Cache
+venv/
+__pycache__/
+*.pyc
+
+# OS & Editor files
+.DS_Store
+.vscode/
