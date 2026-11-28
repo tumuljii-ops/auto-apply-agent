@@ -1,9 +1,11 @@
 from fastapi import FastAPI
-from app.routers import auth
+from app.routers import auth, resume,jobs
 
 app = FastAPI(title="Auto-Apply AI Agent API", version="0.1.0")
 
 app.include_router(auth.router)
+app.include_router(resume.router)
+app.include_router(jobs.router)
 
 
 @app.get("/health")

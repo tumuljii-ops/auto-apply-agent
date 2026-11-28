@@ -1,0 +1,92 @@
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import ResumeChunk, User
+from app.db.session import get_db
+from app.routers.auth import get_current_user
+from app.services.resume_service import (
+    chunk_text,
+    extract_text_from_pdf,
+    generate_embeddings,
+)
+
+router = APIRouter(prefix="/resume", tags=["Resume & RAG"])
+
+
+@router.post("/upload", status_code=status.HTTP_201_CREATED)
+async def upload_resume(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    # 1. Basic validation: sirf PDF allow karo
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only PDF files are supported.",
+        )
+
+    # 2. File ke raw bytes RAM mein read karo
+    file_bytes = await file.read()
+    raw_text = extract_text_from_pdf(file_bytes)
+    if not raw_text.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Could not extract text from PDF. Make sure it is not a scanned image.",
+        )
+
+    # 3. Hybrid Chunking + Batch Embeddings
+    chunks = chunk_text(raw_text)
+    vectors = generate_embeddings(chunks)
+
+    # 4. Purane chunks delete karo aur naye chunks bulk-insert karo (Single Transaction)
+    await db.execute(delete(ResumeChunk).where(ResumeChunk.user_id == current_user.id))
+
+    new_rows = [
+        ResumeChunk(
+            user_id=current_user.id,
+            chunk_text=text,
+            embedding=vec,
+        )
+        for text, vec in zip(chunks, vectors)
+    ]
+    db.add_all(new_rows)
+    await db.commit()
+
+    return {
+        "message": "Resume processed and indexed successfully!",
+        "total_chunks": len(new_rows),
+        "preview": [c[:100] + "..." for c in chunks[:3]],
+    }
+
+
+@router.get("/search")
+async def search_resume(
+    query: str,
+    top_k: int = 3,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Test endpoint: JD ya skill query dekar pgvector HNSW semantic search verify karo."""
+    query_vector = generate_embeddings([query])[0]
+
+    distance = ResumeChunk.embedding.cosine_distance(query_vector).label("distance")
+    stmt = (
+        select(ResumeChunk.chunk_text, distance)
+        .where(ResumeChunk.user_id == current_user.id)
+        .order_by(distance)
+        .limit(top_k)
+    )
+    rows = (await db.execute(stmt)).all()
+
+    return {
+        "query": query,
+        "matches": [
+            {
+                "similarity_score": round(1 - row.distance, 4),
+                "chunk_text": row.chunk_text,
+            }
+            for row in rows
+        ],
+    }
