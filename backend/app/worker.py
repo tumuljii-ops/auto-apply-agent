@@ -1,7 +1,10 @@
 import json
 import os
-import time
 import redis
+from dotenv import load_dotenv
+from app.executors import EXECUTORS
+
+load_dotenv()
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 QUEUE_NAME = "approved_applications_queue"
@@ -10,17 +13,21 @@ r = redis.from_url(REDIS_URL, decode_responses=True)
 
 
 def run_worker():
-    print(f"Worker started! Waiting for approved applications on '{QUEUE_NAME}'...")
+    print(f"Worker started! Loaded plugins: {list(EXECUTORS.keys())}")
     while True:
-        # BRPOP waits quietly until a new item arrives in the Redis list (uses 0% CPU while waiting)
         _, raw_task = r.brpop(QUEUE_NAME)
         task = json.loads(raw_task)
 
-        print(f"\n[PICKED UP] Application ID: {task['application_id']}")
-        print(f"  Subject : {task['subject']}")
-        print("  Sending email... (Phase 4 Gmail sender will plug in right here)")
-        time.sleep(1)  # Simulates sending time
-        print(f"[DONE] Application {task['application_id']} processed!")
+        platform = task.get("platform", "email")
+        executor = EXECUTORS.get(platform)
+
+        print(f"\n[PICKED UP] App {task['application_id']} -> Platform: {platform}")
+        if not executor:
+            print(f"[SKIPPED] No plugin found for platform '{platform}'")
+            continue
+
+        result = executor.execute(task)
+        print(f"[{result['status']}] {result['message']}")
 
 
 if __name__ == "__main__":
