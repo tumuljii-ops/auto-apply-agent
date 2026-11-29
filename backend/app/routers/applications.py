@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import uuid
@@ -48,6 +49,7 @@ async def list_applications(
             "company": job.company,
             "role": job.role,
             "apply_target": job.apply_target,
+            "match_score": app.match_score,
             "status": app.status,
         }
         for app, job in rows
@@ -88,9 +90,16 @@ async def start_application(
             detail="No resume chunks found. Upload your PDF resume first.",
         )
 
+    app_id = uuid.uuid4()
+    thread_id = f"app-{app_id}"
+    idempotency_key = f"{effective_user_id}:{req.job_id}"
+
     app_row = Application(
+        id=app_id,
         user_id=effective_user_id,
         job_id=req.job_id,
+        idempotency_key=idempotency_key,
+        thread_id=thread_id,
         status="PENDING_APPROVAL",
     )
     db.add(app_row)
@@ -98,27 +107,41 @@ async def start_application(
     await db.refresh(app_row)
 
     required_skills = (job.parsed_jd_json or {}).get("required_skills", [])
-    config = {"configurable": {"thread_id": f"app-{app_row.id}"}}
+    config = {"configurable": {"thread_id": thread_id}}
 
-    paused = crag_graph.invoke(
-        {
-            "job_title": job.role,
-            "company": job.company,
-            "required_skills": required_skills,
-            "raw_chunks": raw_chunks,
-            "verified_chunks": [],
-            "dropped_count": 0,
-            "matched_skills": [],
-            "missing_skills": [],
-            "match_score": 0,
-            "email_subject": "",
-            "email_body": "",
-            "approval_status": "PENDING",
-        },
-        config=config,
-    )
+    try:
+        paused = await asyncio.to_thread(
+            crag_graph.invoke,
+            {
+                "job_title": job.role,
+                "company": job.company,
+                "required_skills": required_skills,
+                "raw_chunks": raw_chunks,
+                "verified_chunks": [],
+                "dropped_count": 0,
+                "matched_skills": [],
+                "missing_skills": [],
+                "match_score": 0,
+                "email_subject": "",
+                "email_body": "",
+                "approval_status": "PENDING",
+            },
+            config,
+        )
+    except Exception as exc:
+        await db.delete(app_row)
+        await db.commit()
+        raise HTTPException(status_code=500, detail=f"CRAG pipeline error: {exc}")
 
     draft_payload = paused["__interrupt__"][0].value
+    score = (
+        draft_payload.get("match_score")
+        if isinstance(draft_payload, dict)
+        else paused.get("match_score")
+    )
+    if score is not None:
+        app_row.match_score = float(score)
+        await db.commit()
 
     return {
         "application_id": str(app_row.id),
@@ -144,17 +167,21 @@ async def decide_application(
             detail=f"Application is already {app_row.status}.",
         )
 
-    config = {"configurable": {"thread_id": f"app-{app_row.id}"}}
-    resumed = crag_graph.invoke(
-        Command(
-            resume={
-                "approved": req.approved,
-                "edited_subject": req.edited_subject,
-                "edited_body": req.edited_body,
-            }
-        ),
-        config=config,
-    )
+    config = {"configurable": {"thread_id": app_row.thread_id or f"app-{app_row.id}"}}
+    try:
+        resumed = await asyncio.to_thread(
+            crag_graph.invoke,
+            Command(
+                resume={
+                    "approved": req.approved,
+                    "edited_subject": req.edited_subject,
+                    "edited_body": req.edited_body,
+                }
+            ),
+            config,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"CRAG resume error: {exc}")
 
     app_row.status = resumed["approval_status"]
     await db.commit()
