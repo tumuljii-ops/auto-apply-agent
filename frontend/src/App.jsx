@@ -99,12 +99,22 @@ export default function App() {
   }, [token]);
 
   async function refreshData() {
-    const [jobList, appList] = await Promise.all([
+    const [jobList, appList, resumeStatus] = await Promise.all([
       apiFetch("/jobs/?limit=50"),
       apiFetch("/applications/"),
+      apiFetch("/resume/status"),
     ]);
     setJobs(jobList);
     setApplications(appList);
+    const hasResume = Boolean(resumeStatus?.has_resume);
+    setResumeUploaded(hasResume);
+    if (hasResume) {
+      localStorage.setItem("aa_resume_ready", "true");
+    } else {
+      localStorage.removeItem("aa_resume_ready");
+      localStorage.removeItem("aa_resume_name");
+      setResumeFileName("");
+    }
     return { jobList, appList };
   }
 
@@ -134,8 +144,12 @@ export default function App() {
 
   function handleLogout() {
     localStorage.removeItem("aa_token");
+    localStorage.removeItem("aa_resume_ready");
+    localStorage.removeItem("aa_resume_name");
     setToken("");
     setUser(null);
+    setResumeUploaded(false);
+    setResumeFileName("");
   }
 
   // Runs CRAG drafting (+ auto-queues if Autopilot is ON) for a list of jobs

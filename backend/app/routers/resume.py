@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func,select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import ResumeChunk, User
@@ -13,6 +13,21 @@ from app.services.resume_service import (
 
 router = APIRouter(prefix="/resume", tags=["Resume & RAG"])
 
+
+@router.get("/status")
+async def get_resume_status(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    count = await db.scalar(
+        select(func.count())
+        .select_from(ResumeChunk)
+        .where(ResumeChunk.user_id == current_user.id)
+    )
+    return {
+        "has_resume": (count or 0) > 0,
+        "total_chunks": count or 0,
+    }
 
 @router.post("/upload", status_code=status.HTTP_201_CREATED)
 async def upload_resume(
