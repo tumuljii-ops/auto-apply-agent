@@ -1,7 +1,11 @@
-﻿import asyncio
+﻿import json
+import os
 import re
+import subprocess
+import sys
 from google.genai import types
 from pydantic import BaseModel
+
 from app.services.jd_parser import FALLBACK_MODELS, genai_client
 
 
@@ -54,62 +58,84 @@ def extract_candidate_profile(resume_chunks: list[str], fallback_email: str = ""
     )
 
 
-def _sync_browser_autofill(apply_url: str, profile: CandidateProfile, cover_note: str) -> None:
+def _run_standalone_browser(apply_url: str, profile: dict, cover_note: str) -> None:
+    """Runs Playwright in an isolated child process with zero asyncio loop conflicts."""
     from playwright.sync_api import sync_playwright
 
-    pw = sync_playwright().start()
-    browser = pw.chromium.launch(headless=False)
-    context = browser.new_context(viewport={"width": 1280, "height": 850})
-    page = context.new_page()
-    page.goto(apply_url, wait_until="domcontentloaded", timeout=30000)
-    page.wait_for_timeout(2000)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=False)
+        context = browser.new_context(viewport={"width": 1280, "height": 850})
+        page = context.new_page()
+        page.goto(apply_url, wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(2000)
 
-    for btn_text in ["Apply for this job", "Apply Now", "Apply"]:
-        btn = page.get_by_role("button", name=re.compile(btn_text, re.I)).first
-        if btn.count() > 0:
-            try:
-                btn.click(timeout=3000)
-                page.wait_for_timeout(1500)
-                break
-            except Exception:
-                pass
-        lnk = page.get_by_role("link", name=re.compile(btn_text, re.I)).first
-        if lnk.count() > 0:
-            try:
-                lnk.click(timeout=3000)
-                page.wait_for_timeout(1500)
-                break
-            except Exception:
-                pass
+        for btn_text in ["Apply for this job", "Apply Now", "Apply"]:
+            btn = page.get_by_role("button", name=re.compile(btn_text, re.I)).first
+            if btn.count() > 0:
+                try:
+                    btn.click(timeout=3000)
+                    page.wait_for_timeout(1500)
+                    break
+                except Exception:
+                    pass
+            lnk = page.get_by_role("link", name=re.compile(btn_text, re.I)).first
+            if lnk.count() > 0:
+                try:
+                    lnk.click(timeout=3000)
+                    page.wait_for_timeout(1500)
+                    break
+                except Exception:
+                    pass
 
-    field_rules = [
-        ("input[name*='name' i], input[id*='name' i], input[placeholder*='name' i]", profile.full_name),
-        ("input[type='email'], input[name*='email' i], input[id*='email' i]", profile.email),
-        ("input[type='tel'], input[name*='phone' i], input[id*='phone' i]", profile.phone),
-        ("input[name*='linkedin' i], input[id*='linkedin' i], input[placeholder*='linkedin' i]", profile.linkedin_url),
-        ("input[name*='github' i], input[id*='github' i], input[placeholder*='github' i]", profile.github_url),
-        ("input[name*='college' i], input[name*='university' i], input[name*='school' i]", profile.college),
-        ("textarea", cover_note),
-    ]
-    for selector, value in field_rules:
-        if not value:
-            continue
-        loc = page.locator(selector).first
+        field_rules = [
+            ("input[name*='name' i], input[id*='name' i], input[placeholder*='name' i]", profile.get("full_name", "")),
+            ("input[type='email'], input[name*='email' i], input[id*='email' i]", profile.get("email", "")),
+            ("input[type='tel'], input[name*='phone' i], input[id*='phone' i]", profile.get("phone", "")),
+            ("input[name*='linkedin' i], input[id*='linkedin' i], input[placeholder*='linkedin' i]", profile.get("linkedin_url", "")),
+            ("input[name*='github' i], input[id*='github' i], input[placeholder*='github' i]", profile.get("github_url", "")),
+            ("input[name*='college' i], input[name*='university' i], input[name*='school' i]", profile.get("college", "")),
+            ("textarea", cover_note),
+        ]
+        for selector, value in field_rules:
+            if not value:
+                continue
+            loc = page.locator(selector).first
+            try:
+                if loc.count() > 0 and loc.is_visible():
+                    loc.fill(value, timeout=2000)
+            except Exception:
+                continue
+
+        # Keep browser open until you finish reviewing and close the window
         try:
-            if loc.count() > 0 and loc.is_visible():
-                loc.fill(value, timeout=2000)
+            page.wait_for_event("close", timeout=0)
         except Exception:
-            continue
+            pass
 
 
 async def launch_playwright_autofill(apply_url: str, profile: CandidateProfile, cover_note: str) -> dict:
     try:
         import playwright  # noqa: F401
     except ImportError:
-        return {"launched": False, "reason": "Opening portal link directly in your browser tab."}
+        return {"launched": False, "reason": "Playwright not installed — opening link directly in browser tab."}
 
-    asyncio.create_task(asyncio.to_thread(_sync_browser_autofill, apply_url, profile, cover_note))
+    payload = json.dumps({
+        "apply_url": apply_url,
+        "profile": profile.model_dump(),
+        "cover_note": cover_note,
+    })
+    backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    subprocess.Popen(
+        [sys.executable, "-m", "app.services.portal_applier", payload],
+        cwd=backend_dir,
+    )
     return {
         "launched": True,
-        "message": "Chromium opened & auto-filled from your resume! Review fields and click Submit.",
+        "message": "Chromium opened & pre-filled from your resume! Review fields and click Submit.",
     }
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        data = json.loads(sys.argv[1])
+        _run_standalone_browser(data["apply_url"], data["profile"], data["cover_note"])

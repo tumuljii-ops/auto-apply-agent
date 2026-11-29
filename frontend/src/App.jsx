@@ -4,7 +4,9 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
+  FileSpreadsheet,
   FileText,
+  Globe,
   Loader2,
   LogOut,
   Mail,
@@ -20,17 +22,31 @@ import {
 
 const API_BASE = "http://localhost:8000";
 
+function formatSourceBadge(sourceType) {
+  const s = (sourceType || "").toLowerCase();
+  if (s.startsWith("online:")) return s.replace("online:", "").toUpperCase();
+  if (s === "uploaded:pdf") return "PDF SHEET";
+  if (s === "uploaded:excel") return "EXCEL / CSV";
+  if (s === "uploaded:manual") return "PASTED JD";
+  return "UPLOADED";
+}
+
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem("aa_token") || "");
   const [user, setUser] = useState(null);
   const [authMode, setAuthMode] = useState("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [roleLevel, setRoleLevel] = useState("internship");
+
+  // Granular student eligibility filters
+  const [roleLevel, setRoleLevel] = useState("internship"); // "internship" | "fresher" | "all"
+  const [degreeTrack, setDegreeTrack] = useState("btech"); // "btech" | "masters" | "all"
+  const [gradYear, setGradYear] = useState(""); // "" | "2028" | "2027" | "Summer 2027"
   const [discoverQuery, setDiscoverQuery] = useState("");
   const [discovering, setDiscovering] = useState(false);
 
-  const [activeTab, setActiveTab] = useState("discover");
+  // Navigation tabs: "online" | "uploaded" | "applications" | "resume"
+  const [activeTab, setActiveTab] = useState("online");
   const [autopilot, setAutopilot] = useState(true);
   const [jobs, setJobs] = useState([]);
   const [applications, setApplications] = useState([]);
@@ -42,12 +58,13 @@ export default function App() {
     }
   });
 
-  const [showIngest, setShowIngest] = useState(false);
+  // Manual JD form state
   const [company, setCompany] = useState("");
   const [role, setRole] = useState("");
   const [applyTarget, setApplyTarget] = useState("");
   const [rawJd, setRawJd] = useState("");
 
+  // Resume state
   const [resumeUploaded, setResumeUploaded] = useState(
     () => localStorage.getItem("aa_resume_ready") === "true"
   );
@@ -55,10 +72,12 @@ export default function App() {
     () => localStorage.getItem("aa_resume_name") || ""
   );
 
+  // Review Modal state
   const [reviewItem, setReviewItem] = useState(null);
   const [editSubject, setEditSubject] = useState("");
   const [editBody, setEditBody] = useState("");
 
+  // UI feedback
   const [loadingId, setLoadingId] = useState(null);
   const [banner, setBanner] = useState(null);
 
@@ -99,11 +118,18 @@ export default function App() {
         handleLogout();
       }
     })();
-  }, [token, roleLevel]);
+  }, [token, roleLevel, degreeTrack, gradYear]);
 
   async function refreshData() {
+    const params = new URLSearchParams({
+      limit: "200",
+      role_level: roleLevel,
+      degree_track: degreeTrack,
+      grad_year: gradYear,
+      source_group: "all",
+    });
     const [jobList, appList, resumeStatus] = await Promise.all([
-      apiFetch(`/jobs/?limit=200&role_level=${roleLevel}`),
+      apiFetch(`/jobs/?${params.toString()}`),
       apiFetch("/applications/"),
       apiFetch("/resume/status"),
     ]);
@@ -126,7 +152,7 @@ export default function App() {
     try {
       await apiFetch("/jobs/clear", { method: "DELETE" });
       await refreshData();
-      notify("success", "Cleared old jobs! Click 'Find Jobs for My Resume' to fetch fresh openings.");
+      notify("success", "Cleared all jobs! Run Online Search or upload a fresh sheet.");
     } catch (err) {
       notify("error", err.message);
     } finally {
@@ -135,23 +161,27 @@ export default function App() {
   }
 
   async function handleDiscoverJobs() {
+    if (discovering || loadingId) return;
     setDiscovering(true);
     try {
       const data = await apiFetch("/jobs/discover", {
         method: "POST",
         body: JSON.stringify({
           role_level: roleLevel,
+          degree_track: degreeTrack,
+          grad_year: gradYear,
           custom_query: discoverQuery.trim() || null,
           location: "India",
         }),
       });
       await refreshData();
+      setActiveTab("online");
       const skillsNote = data.matched_profile_skills?.length
         ? ` (${data.matched_profile_skills.slice(0, 4).join(", ")})`
         : "";
       notify(
         "success",
-        `Fetched ${data.total_discovered} ${roleLevel} opening(s) across LinkedIn, Carrerlift, Ashby, Greenhouse, Lever & Remote boards${skillsNote}!`
+        `Found ${data.total_discovered} ${degreeTrack.toUpperCase()} ${roleLevel} opening(s) online${skillsNote}!`
       );
     } catch (err) {
       notify("error", err.message);
@@ -189,11 +219,11 @@ export default function App() {
       if (res.launched) {
         notify(
           "success",
-          "Chromium opened & pre-filled from your resume (pitch also copied to clipboard). Verify & click Submit!"
+          "Chromium opened & pre-filled from your resume (pitch copied to clipboard). Verify & click Submit!"
         );
       } else {
         window.open(applyUrl, "_blank", "noopener,noreferrer");
-        notify("success", "Opened portal link in new tab (tailored pitch copied to clipboard)!");
+        notify("success", "Opened portal link in new tab (pitch copied to clipboard)!");
       }
     } catch {
       window.open(applyUrl, "_blank", "noopener,noreferrer");
@@ -219,7 +249,7 @@ export default function App() {
       });
       localStorage.setItem("aa_token", res.access_token);
       setToken(res.access_token);
-      notify("success", "Welcome! Click 'Find Jobs for My Resume' to fetch matching openings.");
+      notify("success", "Welcome! Search live jobs online or upload a hiring sheet.");
     } catch (err) {
       notify("error", err.message);
     } finally {
@@ -240,7 +270,7 @@ export default function App() {
   async function runAgentOnJobs(targetJobs) {
     const actionable = targetJobs.filter((j) => Boolean(j.apply_target));
     if (!actionable.length) {
-      notify("error", "No jobs with apply links or emails found in this batch.");
+      notify("error", "No jobs with apply links or emails found in this list.");
       return;
     }
     setLoadingId("autopilot-batch");
@@ -284,7 +314,7 @@ export default function App() {
       notify(
         "success",
         autopilot
-          ? `Prepared ${doneCount} application(s)! Open any portal link in Applications for final submission.`
+          ? `Prepared ${doneCount} application(s)! Emails are queued for worker.py; portal links are ready to open.`
           : `Generated ${doneCount} tailored draft(s) ready for review.`
       );
       if (autopilot) setActiveTab("applications");
@@ -308,12 +338,13 @@ export default function App() {
       setRole("");
       setApplyTarget("");
       setRawJd("");
-      setShowIngest(false);
+      setRoleLevel("all");
       await refreshData();
+      setActiveTab("uploaded");
       if (autopilot && res.apply_target) {
         await runAgentOnJobs([res]);
       } else {
-        notify("success", `Added ${res.company} — ${res.role}.`);
+        notify("success", `Added ${res.company} — ${res.role} to Uploaded Jobs.`);
       }
     } catch (err) {
       notify("error", err.message);
@@ -324,17 +355,23 @@ export default function App() {
 
   async function handleIngestFile(e) {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || loadingId || discovering) return;
     setLoadingId("ingest-file");
     try {
       const form = new FormData();
       form.append("file", file);
-      const res = await apiFetch("/jobs/ingest/file", {
+      const q = new URLSearchParams({
+        role_level: roleLevel,
+        degree_track: degreeTrack,
+        grad_year: gradYear,
+      });
+      const res = await apiFetch(`/jobs/ingest/file?${q.toString()}`, {
         method: "POST",
         body: form,
       });
       await refreshData();
-      notify("success", `Imported ${res.total_processed} job(s) from ${file.name}.`);
+      setActiveTab("uploaded");
+      notify("success", `Imported ${res.total_processed} matching job(s) from ${file.name}!`);
     } catch (err) {
       notify("error", err.message);
     } finally {
@@ -358,7 +395,7 @@ export default function App() {
       setResumeFileName(file.name);
       localStorage.setItem("aa_resume_ready", "true");
       localStorage.setItem("aa_resume_name", file.name);
-      notify("success", "Resume saved! Click 'Find Jobs for My Resume' to discover matching roles.");
+      notify("success", "Resume saved! Click 'Find Jobs Online' to search for your profile.");
     } catch (err) {
       notify("error", err.message);
     } finally {
@@ -390,7 +427,7 @@ export default function App() {
         if (dec.target_type === "portal" && dec.apply_target) {
           await handleLaunchPortal(res.application_id, dec.apply_target);
         } else {
-          notify("success", `Queued email outreach for ${job.company}!`);
+          notify("success", `Queued email outreach for ${job.company} (worker.py will send via Gmail)!`);
         }
       } else {
         openReviewModal(
@@ -460,12 +497,8 @@ export default function App() {
               <Sparkles className="h-5 w-5 text-teal-600" />
             </div>
             <div>
-              <h1 className="text-xl font-semibold tracking-tight text-slate-800">
-                Auto-Apply AI
-              </h1>
-              <p className="text-xs text-slate-500">
-                Multi-Platform Job Discovery & CRAG Auto-Apply
-              </p>
+              <h1 className="text-xl font-semibold tracking-tight text-slate-800">Auto-Apply AI</h1>
+              <p className="text-xs text-slate-500">Multi-Platform Job Discovery & CRAG Auto-Apply</p>
             </div>
           </div>
 
@@ -522,12 +555,159 @@ export default function App() {
     );
   }
 
+  // Strictly separate Online Search Results vs Uploaded Sheet Results
+  const onlineJobs = jobs.filter((j) => j.source_group === "online");
+  const uploadedJobs = jobs.filter((j) => j.source_group !== "online");
+  const visibleJobs = activeTab === "online" ? onlineJobs : uploadedJobs;
+
   const appByJobId = Object.fromEntries(applications.map((a) => [a.job_id, a]));
-  const unappliedJobs = jobs.filter((j) => !appByJobId[j.job_id] && Boolean(j.apply_target));
+  const unappliedVisible = visibleJobs.filter((j) => !appByJobId[j.job_id] && Boolean(j.apply_target));
   const pendingCount = applications.filter((a) => a.status === "PENDING_APPROVAL").length;
   const activeCount = applications.filter((a) =>
     ["APPROVED", "SENT", "PORTAL_READY"].includes(a.status)
   ).length;
+
+  function renderJobCard(job) {
+    const existingApp = appByJobId[job.job_id];
+    const isUrl = job.apply_target?.startsWith("http");
+    const badge = formatSourceBadge(job.source_type);
+    return (
+      <div
+        key={job.job_id}
+        className="bg-white border border-slate-200/80 hover:border-teal-300/80 rounded-2xl p-5 flex flex-col justify-between transition shadow-2xs"
+      >
+        <div>
+          <div className="flex items-start justify-between gap-2 mb-2">
+            <div>
+              <span className="text-xs font-semibold text-teal-700 uppercase tracking-wider">
+                {job.company}
+              </span>
+              <h3 className="text-base font-semibold text-slate-800">{job.role}</h3>
+            </div>
+            <span
+              className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full shrink-0 ${
+                job.source_group === "online"
+                  ? "bg-sky-50 text-sky-700 border border-sky-200"
+                  : "bg-amber-50 text-amber-800 border border-amber-200"
+              }`}
+            >
+              {badge}
+            </span>
+          </div>
+
+          {job.apply_target ? (
+            isUrl ? (
+              <a
+                href={job.apply_target}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 hover:underline mb-3 max-w-full"
+              >
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{job.apply_target}</span>
+              </a>
+            ) : (
+              <div className="flex items-center gap-1.5 text-xs text-teal-700 font-medium truncate mb-3">
+                <Mail className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{job.apply_target}</span>
+              </div>
+            )
+          ) : (
+            <p className="text-xs text-slate-400 mb-3">
+              No direct apply link extracted — click Find Apply Link below
+            </p>
+          )}
+
+          <div className="flex flex-wrap gap-1.5 mb-5">
+            {(job.required_skills || []).slice(0, 6).map((skill, idx) => (
+              <span
+                key={idx}
+                className="text-[11px] font-medium px-2.5 py-0.5 rounded-md bg-slate-50 border border-slate-200/80 text-slate-600"
+              >
+                {skill}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
+          {existingApp ? (
+            <div className="w-full flex gap-2">
+              <button
+                onClick={() =>
+                  existingApp.status === "PENDING_APPROVAL"
+                    ? openReviewModal(
+                        existingApp.application_id,
+                        job.company,
+                        job.role,
+                        job.apply_target
+                      )
+                    : setActiveTab("applications")
+                }
+                className="flex-1 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-xs font-medium text-slate-700 cursor-pointer"
+              >
+                {existingApp.status === "PENDING_APPROVAL"
+                  ? "Review Draft →"
+                  : existingApp.status === "APPROVED"
+                  ? "✓ Queued (Email)"
+                  : existingApp.status === "SENT"
+                  ? "✓ Email Sent"
+                  : existingApp.status === "PORTAL_READY"
+                  ? "✓ Pitch Ready"
+                  : `Status: ${existingApp.status}`}
+              </button>
+              {isUrl && (
+                <button
+                  onClick={() => handleLaunchPortal(existingApp.application_id, job.apply_target)}
+                  className="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium flex items-center gap-1 cursor-pointer"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" /> Open & Auto-Fill
+                </button>
+              )}
+            </div>
+          ) : !job.apply_target ? (
+            <button
+              onClick={() => handleFindLink(job)}
+              disabled={loadingId === `link-${job.job_id}`}
+              className="w-full py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              {loadingId === `link-${job.job_id}` ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Search className="h-3.5 w-3.5" />
+              )}
+              Find Apply Link
+            </button>
+          ) : (
+            <button
+              onClick={() => handleSingleJobAction(job)}
+              disabled={loadingId === job.job_id}
+              className={`w-full py-2 rounded-xl text-xs font-medium text-white flex items-center justify-center gap-2 cursor-pointer ${
+                isUrl ? "bg-sky-600 hover:bg-sky-700" : "bg-teal-600 hover:bg-teal-700"
+              }`}
+            >
+              {loadingId === job.job_id ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Agent Working...
+                </>
+              ) : isUrl ? (
+                <>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  {autopilot ? "Prepare Pitch & Open Link" : "Draft Portal Pitch"}
+                </>
+              ) : (
+                <>
+                  <Mail className="h-3.5 w-3.5" />
+                  {autopilot ? "Auto-Apply via Email" : "Prepare Email Draft"}
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F6F8F7] text-slate-800">
@@ -584,7 +764,7 @@ export default function App() {
           <div className="mb-6 p-4 rounded-2xl bg-teal-50/80 border border-teal-200/80 flex flex-wrap items-center justify-between gap-4">
             <div className="text-sm text-teal-900">
               <strong>Step 1:</strong> Upload your PDF resume so the agent knows your real
-              projects and skills before discovering or applying to roles.
+              projects and skills before searching or applying to roles.
             </div>
             <button
               onClick={() => setActiveTab("resume")}
@@ -595,15 +775,20 @@ export default function App() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
+        {/* KPI Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
           <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-2xs">
             <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
-              <span>DISCOVERED OPENINGS</span>
+              <span>ONLINE / UPLOADED JOBS</span>
               <div className="h-7 w-7 rounded-lg bg-teal-50 flex items-center justify-center">
                 <Briefcase className="h-4 w-4 text-teal-600" />
               </div>
             </div>
-            <div className="text-2xl font-bold text-slate-800">{jobs.length}</div>
+            <div className="text-2xl font-bold text-slate-800">
+              {onlineJobs.length} <span className="text-xs font-normal text-slate-400">online</span>{" "}
+              • {uploadedJobs.length}{" "}
+              <span className="text-xs font-normal text-slate-400">uploaded</span>
+            </div>
           </div>
           <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-2xs">
             <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
@@ -616,7 +801,7 @@ export default function App() {
           </div>
           <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-2xs">
             <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
-              <span>READY / SUBMITTED</span>
+              <span>READY / SENT</span>
               <div className="h-7 w-7 rounded-lg bg-emerald-50 flex items-center justify-center">
                 <CheckCircle2 className="h-4 w-4 text-emerald-600" />
               </div>
@@ -625,10 +810,68 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200/80 pb-4 mb-6">
-          <div className="flex gap-2">
+        {/* Shared Student Eligibility Filter Bar */}
+        <div className="flex flex-wrap items-center gap-3 mb-6 p-3 bg-white rounded-2xl border border-slate-200/80 shadow-2xs">
+          <span className="text-xs font-semibold text-slate-500 px-1">FILTERS:</span>
+          <select
+            value={roleLevel}
+            onChange={(e) => setRoleLevel(e.target.value)}
+            className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-slate-50 cursor-pointer"
+          >
+            <option value="internship">Internships Only</option>
+            <option value="fresher">Fresher / Entry-Level</option>
+            <option value="all">All Role Levels</option>
+          </select>
+
+         <select
+            value={degreeTrack}
+            onChange={(e) => setDegreeTrack(e.target.value)}
+            className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-slate-50 cursor-pointer"
+          >
+            <option value="btech">B.Tech / Undergraduate</option>
+            <option value="mtech">M.Tech / Masters</option>
+            <option value="phd">PhD / Doctoral</option>
+            <option value="all">All Degrees</option>
+          </select>
+
+          <select
+            value={gradYear}
+            onChange={(e) => setGradYear(e.target.value)}
+            className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-slate-50 cursor-pointer"
+          >
+            <option value="">Any Batch / Season</option>
+            <option value="2026">2026 Passing Batch</option>
+            <option value="2027">2027 Passing Batch</option>
+            <option value="2028">2028 Passing Batch</option>
+            <option value="2029">2029 Passing Batch</option>
+            <option value="Summer 2027">Summer 2027 Internship</option>
+            <option value="Summer 2028">Summer 2028 Internship</option>
+            <option value="Winter 2027">Winter 2027 Internship</option>
+          </select>
+
+          <div className="ml-auto flex items-center gap-2">
+            {jobs.length > 0 && (
+              <button
+                onClick={handleClearJobs}
+                disabled={loadingId === "clear-jobs"}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-medium cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Clear All
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* 4 Completely Separated Tabs */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 pb-4 mb-6">
+          <div className="flex flex-wrap gap-2">
             {[
-              { id: "discover", label: "Jobs & Auto-Apply", icon: Briefcase },
+              { id: "online", label: `Online Search (${onlineJobs.length})`, icon: Globe },
+              {
+                id: "uploaded",
+                label: `Uploaded Sheets & JDs (${uploadedJobs.length})`,
+                icon: FileSpreadsheet,
+              },
               { id: "applications", label: `Applications (${applications.length})`, icon: Send },
               { id: "resume", label: resumeUploaded ? "My Resume ✓" : "My Resume", icon: FileText },
             ].map((tab) => {
@@ -651,317 +894,187 @@ export default function App() {
             })}
           </div>
 
-          {activeTab === "discover" && (
-            <div className="flex flex-wrap items-center gap-2">
-              {jobs.length > 0 && (
-                <button
-                  onClick={handleClearJobs}
-                  disabled={loadingId === "clear-jobs"}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-medium cursor-pointer"
-                >
-                  <Trash2 className="h-3.5 w-3.5" /> Clear Old Jobs
-                </button>
+          {(activeTab === "online" || activeTab === "uploaded") && unappliedVisible.length > 0 && (
+            <button
+              onClick={() => runAgentOnJobs(unappliedVisible)}
+              disabled={loadingId === "autopilot-batch"}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer"
+            >
+              {loadingId === "autopilot-batch" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Zap className="h-3.5 w-3.5" />
               )}
-
-              {unappliedJobs.length > 0 && (
-                <button
-                  onClick={() => runAgentOnJobs(unappliedJobs)}
-                  disabled={loadingId === "autopilot-batch"}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer"
-                >
-                  {loadingId === "autopilot-batch" ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Zap className="h-3.5 w-3.5" />
-                  )}
-                  Apply to All ({unappliedJobs.length})
-                </button>
-              )}
-
-              <label className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-slate-200/80 hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer">
-                {loadingId === "ingest-file" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-600" />
-                ) : (
-                  <Upload className="h-3.5 w-3.5 text-teal-600" />
-                )}
-                Upload PDF / Excel / CSV
-                <input
-                  type="file"
-                  accept=".pdf,.xlsx,.xls,.csv"
-                  onChange={handleIngestFile}
-                  className="hidden"
-                />
-              </label>
-
-              <button
-                onClick={() => setShowIngest(!showIngest)}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5" /> Paste JD
-              </button>
-            </div>
+              Apply to All {activeTab === "online" ? "Online" : "Uploaded"} ({unappliedVisible.length})
+            </button>
           )}
         </div>
 
-        {activeTab === "discover" && (
+        {/* ---------------- TAB 1: ONLINE SEARCH & RESULTS ONLY ---------------- */}
+        {activeTab === "online" && (
           <div className="space-y-6">
-            <div className="flex flex-wrap items-center gap-3 p-3.5 bg-white rounded-2xl border border-slate-200/80 shadow-2xs">
-              <select
-                value={roleLevel}
-                onChange={(e) => setRoleLevel(e.target.value)}
-                className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-slate-50 focus:outline-none focus:border-teal-500 cursor-pointer"
-              >
-                <option value="internship">Internships Only</option>
-                <option value="fresher">Fresher / Entry-Level</option>
-                <option value="all">All Roles (100+)</option>
-              </select>
-
+            <div className="p-4 bg-white rounded-2xl border border-slate-200/80 shadow-2xs flex flex-wrap items-center gap-3">
               <input
                 type="text"
                 value={discoverQuery}
                 onChange={(e) => setDiscoverQuery(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleDiscoverJobs()}
-                placeholder="Optional role keyword (e.g. AI, Python, Backend)..."
-                className="flex-1 min-w-[210px] px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50/70 text-xs text-slate-800 focus:bg-white focus:outline-none focus:border-teal-500"
+                placeholder="Optional keyword (e.g. AI, Python, FastAPI, Backend)..."
+                className="flex-1 min-w-[220px] px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/70 text-xs text-slate-800 focus:bg-white focus:outline-none focus:border-teal-500"
               />
 
               <button
                 onClick={handleDiscoverJobs}
-                disabled={discovering}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold disabled:opacity-60 cursor-pointer"
+                disabled={discovering || Boolean(loadingId)}
+                className="flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold disabled:opacity-60 cursor-pointer"
               >
                 {discovering ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Searching 8 Platforms...
+                    Searching LinkedIn, Carrerlift & ATS...
                   </>
                 ) : (
                   <>
                     <Search className="h-3.5 w-3.5" />
-                    Find Jobs for My Resume
+                    Search Online for My Resume
                   </>
                 )}
               </button>
             </div>
 
-            {showIngest && (
-              <form
-                onSubmit={handleIngestText}
-                className="bg-white border border-slate-200/80 rounded-2xl p-6 space-y-4 shadow-xs"
-              >
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-slate-800">Add Job Description</h2>
-                  <button
-                    type="button"
-                    onClick={() => setShowIngest(false)}
-                    className="text-xs text-slate-500 cursor-pointer"
-                  >
-                    Close
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <input
-                    required
-                    placeholder="Company (e.g. Razorpay)"
-                    value={company}
-                    onChange={(e) => setCompany(e.target.value)}
-                    className="rounded-xl bg-slate-50/70 border border-slate-200 px-3 py-2 text-sm"
-                  />
-                  <input
-                    required
-                    placeholder="Role (e.g. AI Engineering Intern)"
-                    value={role}
-                    onChange={(e) => setRole(e.target.value)}
-                    className="rounded-xl bg-slate-50/70 border border-slate-200 px-3 py-2 text-sm"
-                  />
-                  <input
-                    placeholder="HR Email or Apply Link"
-                    value={applyTarget}
-                    onChange={(e) => setApplyTarget(e.target.value)}
-                    className="rounded-xl bg-slate-50/70 border border-slate-200 px-3 py-2 text-sm"
-                  />
-                </div>
-                <textarea
-                  required
-                  rows={4}
-                  placeholder="Paste the job description here..."
-                  value={rawJd}
-                  onChange={(e) => setRawJd(e.target.value)}
-                  className="w-full rounded-xl bg-slate-50/70 border border-slate-200 p-3 text-sm"
-                />
-                <button
-                  type="submit"
-                  disabled={loadingId === "ingest-text"}
-                  className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-sm font-medium flex items-center gap-2 cursor-pointer"
-                >
-                  {loadingId === "ingest-text" && <Loader2 className="h-4 w-4 animate-spin" />}
-                  {autopilot ? "Save & Auto-Apply" : "Save Job"}
-                </button>
-              </form>
-            )}
-
-            {jobs.length === 0 ? (
+            {onlineJobs.length === 0 ? (
               <div className="text-center py-16 bg-white/70 border border-dashed border-slate-300 rounded-2xl">
-                <Briefcase className="h-8 w-8 text-slate-400 mx-auto mb-3" />
+                <Globe className="h-8 w-8 text-slate-400 mx-auto mb-3" />
                 <p className="text-sm text-slate-600 font-medium mb-1">
-                  No {roleLevel === "all" ? "" : roleLevel} openings loaded yet
+                  No online search results yet
                 </p>
                 <p className="text-xs text-slate-500">
-                  Click <strong>Find Jobs for My Resume</strong> above to fetch live roles across
-                  LinkedIn, Carrerlift, Ashby, Greenhouse, Lever, Remotive & Arbeitnow!
+                  Click <strong>Search Online for My Resume</strong> above to fetch B.Tech{" "}
+                  {roleLevel} openings from LinkedIn, Carrerlift, Ashby, Greenhouse, Lever & Remote boards.
                 </p>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {jobs.map((job) => {
-                  const existingApp = appByJobId[job.job_id];
-                  const isUrl = job.apply_target?.startsWith("http");
-                  return (
-                    <div
-                      key={job.job_id}
-                      className="bg-white border border-slate-200/80 hover:border-teal-300/80 rounded-2xl p-5 flex flex-col justify-between transition shadow-2xs"
-                    >
-                      <div>
-                        <div className="flex items-start justify-between gap-2 mb-2">
-                          <div>
-                            <span className="text-xs font-semibold text-teal-700 uppercase tracking-wider">
-                              {job.company}
-                            </span>
-                            <h3 className="text-base font-semibold text-slate-800">{job.role}</h3>
-                          </div>
-                          <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600">
-                            {isUrl ? "Portal Link" : job.apply_target ? "Email" : "No Link"}
-                          </span>
-                        </div>
-
-                        {job.apply_target ? (
-                          isUrl ? (
-                            <a
-                              href={job.apply_target}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 hover:underline mb-3 max-w-full"
-                            >
-                              <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                              <span className="truncate">{job.apply_target}</span>
-                            </a>
-                          ) : (
-                            <div className="flex items-center gap-1.5 text-xs text-teal-700 font-medium truncate mb-3">
-                              <Mail className="h-3.5 w-3.5 shrink-0" />
-                              <span className="truncate">{job.apply_target}</span>
-                            </div>
-                          )
-                        ) : (
-                          <p className="text-xs text-slate-400 mb-3">
-                            No direct apply link extracted — click Find Apply Link below
-                          </p>
-                        )}
-
-                        <div className="flex flex-wrap gap-1.5 mb-5">
-                          {(job.required_skills || []).slice(0, 6).map((skill, idx) => (
-                            <span
-                              key={idx}
-                              className="text-[11px] font-medium px-2.5 py-0.5 rounded-md bg-slate-50 border border-slate-200/80 text-slate-600"
-                            >
-                              {skill}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-                        {existingApp ? (
-                          <div className="w-full flex gap-2">
-                            <button
-                              onClick={() =>
-                                existingApp.status === "PENDING_APPROVAL"
-                                  ? openReviewModal(
-                                      existingApp.application_id,
-                                      job.company,
-                                      job.role,
-                                      job.apply_target
-                                    )
-                                  : setActiveTab("applications")
-                              }
-                              className="flex-1 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-xs font-medium text-slate-700 cursor-pointer"
-                            >
-                              {existingApp.status === "PENDING_APPROVAL"
-                                ? "Review Draft →"
-                                : existingApp.status === "APPROVED"
-                                ? "✓ Queued (Email)"
-                                : existingApp.status === "SENT"
-                                ? "✓ Email Sent"
-                                : existingApp.status === "PORTAL_READY"
-                                ? "✓ Pitch Ready"
-                                : `Status: ${existingApp.status}`}
-                            </button>
-                            {isUrl && (
-                              <button
-                                onClick={() =>
-                                  handleLaunchPortal(existingApp.application_id, job.apply_target)
-                                }
-                                className="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium flex items-center gap-1 cursor-pointer"
-                              >
-                                <ExternalLink className="h-3.5 w-3.5" /> Open & Auto-Fill
-                              </button>
-                            )}
-                          </div>
-                        ) : !job.apply_target ? (
-                          <button
-                            onClick={() => handleFindLink(job)}
-                            disabled={loadingId === `link-${job.job_id}`}
-                            className="w-full py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            {loadingId === `link-${job.job_id}` ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Search className="h-3.5 w-3.5" />
-                            )}
-                            Find Apply Link
-                          </button>
-                        ) : (
-                          <button
-                            onClick={() => handleSingleJobAction(job)}
-                            disabled={loadingId === job.job_id}
-                            className={`w-full py-2 rounded-xl text-xs font-medium text-white flex items-center justify-center gap-2 cursor-pointer ${
-                              isUrl
-                                ? "bg-sky-600 hover:bg-sky-700"
-                                : "bg-teal-600 hover:bg-teal-700"
-                            }`}
-                          >
-                            {loadingId === job.job_id ? (
-                              <>
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                Agent Working...
-                              </>
-                            ) : isUrl ? (
-                              <>
-                                <ExternalLink className="h-3.5 w-3.5" />
-                                {autopilot ? "Prepare Pitch & Open Link" : "Draft Portal Pitch"}
-                              </>
-                            ) : (
-                              <>
-                                <Mail className="h-3.5 w-3.5" />
-                                {autopilot ? "Auto-Apply via Email" : "Prepare Email Draft"}
-                              </>
-                            )}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                {onlineJobs.map(renderJobCard)}
               </div>
             )}
           </div>
         )}
 
+        {/* ---------------- TAB 2: UPLOADED SHEETS, PDFs & PASTED JDs ONLY ---------------- */}
+        {activeTab === "uploaded" && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="bg-white border border-slate-200/80 rounded-2xl p-6 space-y-4 shadow-2xs">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-800">
+                    Bulk Upload Hiring PDF / Excel / CSV
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Extracts every row & embedded Apply URL in parallel (~5s for multi-page PDFs)
+                    using your active Degree/Batch filters above.
+                  </p>
+                </div>
+
+                <label
+                  className={`flex flex-col items-center justify-center border-2 border-dashed border-slate-200 hover:border-teal-400 rounded-2xl p-8 transition bg-slate-50/60 hover:bg-teal-50/30 ${
+                    loadingId === "ingest-file" ? "pointer-events-none opacity-70" : "cursor-pointer"
+                  }`}
+                >
+                  {loadingId === "ingest-file" ? (
+                    <Loader2 className="h-7 w-7 text-teal-600 animate-spin mb-2" />
+                  ) : (
+                    <Upload className="h-7 w-7 text-teal-600 mb-2" />
+                  )}
+                  <span className="text-sm font-medium text-slate-700">
+                    {loadingId === "ingest-file"
+                      ? "Extracting pages & links in parallel..."
+                      : "Choose PDF, Excel, or CSV File"}
+                  </span>
+                  <span className="text-xs text-slate-400 mt-1">Supports .pdf, .xlsx, .xls, .csv</span>
+                  <input
+                    type="file"
+                    accept=".pdf,.xlsx,.xls,.csv"
+                    disabled={loadingId === "ingest-file"}
+                    onChange={handleIngestFile}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <form
+                onSubmit={handleIngestText}
+                className="bg-white border border-slate-200/80 rounded-2xl p-6 space-y-3 shadow-2xs"
+              >
+                <h2 className="text-base font-semibold text-slate-800">
+                  Paste Single JD (or Test Email Outreach)
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    required
+                    placeholder="Company (e.g. Test Startup)"
+                    value={company}
+                    onChange={(e) => setCompany(e.target.value)}
+                    className="rounded-xl bg-slate-50/70 border border-slate-200 px-3 py-2 text-xs"
+                  />
+                  <input
+                    required
+                    placeholder="Role (e.g. AI Intern)"
+                    value={role}
+                    onChange={(e) => setRole(e.target.value)}
+                    className="rounded-xl bg-slate-50/70 border border-slate-200 px-3 py-2 text-xs"
+                  />
+                </div>
+                <input
+                  placeholder="HR Email (hr@company.com) or Portal Link (https://...)"
+                  value={applyTarget}
+                  onChange={(e) => setApplyTarget(e.target.value)}
+                  className="w-full rounded-xl bg-slate-50/70 border border-slate-200 px-3 py-2 text-xs"
+                />
+                <textarea
+                  required
+                  rows={3}
+                  placeholder="Paste the job description here..."
+                  value={rawJd}
+                  onChange={(e) => setRawJd(e.target.value)}
+                  className="w-full rounded-xl bg-slate-50/70 border border-slate-200 p-2.5 text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={loadingId === "ingest-text"}
+                  className="w-full py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {loadingId === "ingest-text" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="h-3.5 w-3.5" />
+                  )}
+                  {autopilot ? "Save & Auto-Apply" : "Save Job"}
+                </button>
+              </form>
+            </div>
+
+            {uploadedJobs.length > 0 && (
+              <div className="space-y-3">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Imported From Your Files ({uploadedJobs.length})
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {uploadedJobs.map(renderJobCard)}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ---------------- TAB 3: APPLICATIONS TRACKER ---------------- */}
         {activeTab === "applications" && (
           <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden shadow-2xs">
             {applications.length === 0 ? (
               <div className="text-center py-16">
                 <p className="text-sm text-slate-500">
-                  No applications yet. Click <strong>Find Jobs for My Resume</strong> in the Jobs tab.
+                  No applications yet. Apply from <strong>Online Search</strong> or{" "}
+                  <strong>Uploaded Sheets</strong>.
                 </p>
               </div>
             ) : (
@@ -1015,7 +1128,7 @@ export default function App() {
                             }`}
                           >
                             {app.status === "APPROVED"
-                              ? "QUEUED (EMAIL)"
+                              ? "QUEUED FOR WORKER.PY"
                               : app.status === "PENDING_APPROVAL"
                               ? "NEEDS REVIEW"
                               : app.status}
@@ -1046,7 +1159,9 @@ export default function App() {
                               Open & Auto-Fill ↗
                             </button>
                           ) : (
-                            <span className="text-xs text-slate-400">Done</span>
+                            <span className="text-xs text-slate-400">
+                              {app.status === "SENT" ? "Delivered" : "Run worker.py"}
+                            </span>
                           )}
                         </td>
                       </tr>
@@ -1058,14 +1173,14 @@ export default function App() {
           </div>
         )}
 
+        {/* ---------------- TAB 4: MY RESUME ---------------- */}
         {activeTab === "resume" && (
           <div className="max-w-xl mx-auto bg-white border border-slate-200/80 rounded-2xl p-8 space-y-5 shadow-2xs">
             <div>
               <h2 className="text-lg font-semibold text-slate-800">Your Resume Profile</h2>
               <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                Upload your resume PDF once. Whenever you search live jobs or upload a company
-                sheet, the agent uses only your verified skills and projects to match and tailor
-                each application.
+                Upload your resume PDF once. Both Online Search and Uploaded Sheet matching use only
+                your verified skills and projects.
               </p>
             </div>
 
@@ -1097,7 +1212,7 @@ export default function App() {
                   <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
                   <div>
                     <div className="text-xs font-semibold text-emerald-800">
-                      Resume Active & Ready for Discovery & Auto-Apply
+                      Resume Active & Ready
                     </div>
                     {resumeFileName && (
                       <div className="text-[11px] text-emerald-700">{resumeFileName}</div>
@@ -1105,10 +1220,10 @@ export default function App() {
                   </div>
                 </div>
                 <button
-                  onClick={() => setActiveTab("discover")}
+                  onClick={() => setActiveTab("online")}
                   className="text-xs font-medium text-teal-700 hover:underline cursor-pointer"
                 >
-                  Go to Jobs →
+                  Go to Online Search →
                 </button>
               </div>
             )}
@@ -1116,6 +1231,7 @@ export default function App() {
         )}
       </main>
 
+      {/* Review Modal */}
       {reviewItem && (
         <div className="fixed inset-0 bg-slate-900/30 backdrop-blur-xs z-50 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-xl">
@@ -1124,7 +1240,6 @@ export default function App() {
                 <h3 className="font-semibold text-lg text-slate-800">Review Outreach Draft</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {reviewItem.company} — {reviewItem.role}
-                  {reviewItem.apply_target ? ` • Target: ${reviewItem.apply_target}` : ""}
                 </p>
               </div>
               <button

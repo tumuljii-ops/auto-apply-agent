@@ -22,16 +22,24 @@ SENIOR_BLOCKLIST = re.compile(
     re.IGNORECASE,
 )
 INTERN_ALLOWLIST = re.compile(
-    r"\b(intern|internship|trainee|apprentice|student|summer 202[67]|winter 202[67])\b",
+    r"\b(intern|internship|trainee|apprentice|student|summer 202[678]|winter 202[678]|co-op)\b",
     re.IGNORECASE,
 )
 FRESHER_ALLOWLIST = re.compile(
     r"\b(fresher|entry[- ]?level|new grad|graduate|junior|jr\.?|associate|sde[- ]?1|sde[- ]?i|software engineer i|0-1 year|0-2 year)\b",
     re.IGNORECASE,
 )
+PHD_ONLY_RE = re.compile(
+    r"\b(ph\.?d\.?|doctoral|doctorate|postdoc|post-doctoral|pursuing a phd|enrolled in a phd)\b",
+    re.IGNORECASE,
+)
+MASTERS_ONLY_RE = re.compile(
+    r"\b(mba intern|master'?s only|ms/phd only|m\.tech only)\b",
+    re.IGNORECASE,
+)
 
 PUBLIC_ASHBY_ORGS = ["notion", "linear", "ramp", "ashby", "vanta", "replit", "perplexity", "elevenlabs", "cursor", "decagon", "langchain", "supabase"]
-PUBLIC_GREENHOUSE_ORGS = ["stripe", "cloudflare", "databricks", "scaleai", "figma", "discord", "anthropic", "openai", "razorpay", "postman"]
+PUBLIC_GREENHOUSE_ORGS = ["stripe", "cloudflare", "databricks", "scaleai", "figma", "discord", "anthropic", "razorpay", "postman"]
 PUBLIC_LEVER_ORGS = ["mistral", "cohere", "palantir", "plaid", "zoox"]
 
 
@@ -41,21 +49,52 @@ class UserSearchProfile(BaseModel):
     search_queries: list[str]
 
 
-def matches_role_level(title: str, description: str, role_level: str) -> bool:
+def matches_candidate_filters(
+    title: str,
+    description: str,
+    role_level: str = "all",
+    degree_track: str = "all",
+    grad_year: str = "",
+) -> bool:
+    combined = f"{title} {description[:1500]}"
     level = (role_level or "all").strip().lower()
-    if level in {"all", ""}:
-        return True
-    combined = f"{title} {description[:500]}"
+    deg = (degree_track or "all").strip().lower()
+    yr = (grad_year or "").strip()
+
+    # 1. Degree Track Filter
+    if deg == "btech":
+        if PHD_ONLY_RE.search(combined) or MASTERS_ONLY_RE.search(combined):
+            return False
+    elif deg == "mtech":
+        if PHD_ONLY_RE.search(title):
+            return False
+    elif deg == "phd":
+        if not PHD_ONLY_RE.search(combined):
+            return False
+
+    # 2. Role Level Filter
     if level == "internship":
         if SENIOR_BLOCKLIST.search(title):
             return False
-        return bool(INTERN_ALLOWLIST.search(combined))
-    if level == "fresher":
+        if not INTERN_ALLOWLIST.search(combined):
+            return False
+    elif level == "fresher":
         if SENIOR_BLOCKLIST.search(title) or INTERN_ALLOWLIST.search(title):
             return False
-        if FRESHER_ALLOWLIST.search(combined):
-            return True
-        return not bool(SENIOR_BLOCKLIST.search(combined))
+        if not FRESHER_ALLOWLIST.search(combined) and SENIOR_BLOCKLIST.search(combined):
+            return False
+
+    # 3. Graduation Batch / Season Filter (e.g., "2026", "2027", "2028", "Summer 2027")
+    if yr:
+        mentioned_years = set(re.findall(r"\b202[4-9]\b", combined))
+        target_years = set(re.findall(r"\b202[4-9]\b", yr))
+        if mentioned_years and target_years and not (mentioned_years & target_years):
+            return False
+        if "summer" in yr.lower() and "winter" in combined.lower() and "summer" not in combined.lower():
+            return False
+        if "winter" in yr.lower() and "summer" in combined.lower() and "winter" not in combined.lower():
+            return False
+
     return True
 
 
@@ -64,17 +103,27 @@ def build_user_search_profile(
     role_level: str = "internship",
     custom_query: str | None = None,
     location: str = "India",
+    degree_track: str = "btech",
+    grad_year: str = "",
 ) -> UserSearchProfile:
     resume_sample = "\n".join(resume_chunks[:10])[:6000]
+    degree_label = {
+        "btech": "B.Tech / Undergraduate",
+        "mtech": "M.Tech / Masters",
+        "phd": "PhD / Doctoral Research",
+        "all": "University Student / Graduate",
+    }.get(degree_track.lower(), "Undergraduate")
+
     level_label = {
-        "internship": "Software / AI Internships (undergraduate student)",
-        "fresher": "Fresher / Entry-Level / New Grad / SDE-1 roles (0-1 years experience)",
-        "all": "Software, AI, and Backend roles",
+        "internship": f"{degree_label} Software & AI Internships",
+        "fresher": f"{degree_label} Fresher / Entry-Level / New Grad / SDE-1 roles",
+        "all": f"{degree_label} Software, AI, and Backend roles",
     }.get(role_level.lower(), "Internships and Entry-Level roles")
 
     prompt = (
         "Analyze this candidate's resume and generate targeted job search queries.\n"
         f"Target Track: {level_label}\n"
+        f"Target Batch / Season: {grad_year or '2027/2028'}\n"
         f"Target Location: {location}\n"
         f"Optional User Keyword Override: {custom_query or 'None'}\n\n"
         "Return `primary_roles`, `top_skills` (top 6), and `search_queries` (3 concise queries).\n\n"
@@ -95,8 +144,8 @@ def build_user_search_profile(
             )
             parsed = resp.parsed or UserSearchProfile.model_validate_json(resp.text)
             if custom_query and custom_query.strip():
-                suffix = "Intern" if role_level == "internship" else ("Fresher" if role_level == "fresher" else "")
-                parsed.search_queries.insert(0, f"{custom_query.strip()} {suffix}".strip())
+                suffix = "PhD Intern" if degree_track == "phd" else ("Intern" if role_level == "internship" else ("Fresher" if role_level == "fresher" else ""))
+                parsed.search_queries.insert(0, f"{custom_query.strip()} {suffix} {grad_year}".strip())
             return parsed
         except Exception:
             continue
@@ -106,11 +155,13 @@ def build_user_search_profile(
     return UserSearchProfile(
         primary_roles=[f"{base_kw} {suffix}".strip()],
         top_skills=["Python", "FastAPI", "React", "SQL"],
-        search_queries=[f"{base_kw} {suffix} {location}".strip()],
+        search_queries=[f"{base_kw} {suffix} {grad_year} {location}".strip()],
     )
 
 
-async def _fetch_carrerlift_jobs(client: httpx.AsyncClient, queries: list[str], location: str, role_level: str) -> list[dict]:
+async def _fetch_carrerlift_jobs(
+    client: httpx.AsyncClient, queries: list[str], location: str, role_level: str, degree_track: str, grad_year: str
+) -> list[dict]:
     results = []
     mcp_url = "https://www.carrerlift.in/api/mcp"
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "User-Agent": USER_AGENT}
@@ -151,8 +202,14 @@ async def _fetch_carrerlift_jobs(client: httpx.AsyncClient, queries: list[str], 
                         company = str(it.get("company") or "Startup")
                         desc = str(it.get("description") or it.get("summary") or title)
                         url = str(it.get("apply_url") or it.get("url") or "https://www.carrerlift.in")
-                        if title and matches_role_level(title, desc, role_level):
-                            results.append({"company": company, "role": title, "apply_target": url, "raw_jd": f"Company: {company}\nRole: {title}\nSource: Carrerlift\n{desc}"})
+                        if title and matches_candidate_filters(title, desc, role_level, degree_track, grad_year):
+                            results.append({
+                                "company": company,
+                                "role": title,
+                                "source_type": "online:carrerlift",
+                                "apply_target": url,
+                                "raw_jd": f"Company: {company}\nRole: {title}\nSource: Carrerlift\n{desc}",
+                            })
                 except Exception:
                     continue
         except Exception:
@@ -160,7 +217,9 @@ async def _fetch_carrerlift_jobs(client: httpx.AsyncClient, queries: list[str], 
     return results
 
 
-async def _fetch_linkedin_guest_jobs(client: httpx.AsyncClient, queries: list[str], location: str, role_level: str) -> list[dict]:
+async def _fetch_linkedin_guest_jobs(
+    client: httpx.AsyncClient, queries: list[str], location: str, role_level: str, degree_track: str, grad_year: str
+) -> list[dict]:
     results = []
     search_url = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
     headers = {"User-Agent": USER_AGENT, "Accept-Language": "en-US,en;q=0.9"}
@@ -189,11 +248,12 @@ async def _fetch_linkedin_guest_jobs(client: httpx.AsyncClient, queries: list[st
                 company = comp_el.get_text(strip=True)
                 loc = loc_el.get_text(strip=True) if loc_el else location
                 href = (link_el.get("href") or "").split("?")[0] if link_el else ""
-                if not matches_role_level(title, loc, role_level):
+                if not matches_candidate_filters(title, loc, role_level, degree_track, grad_year):
                     continue
                 results.append({
                     "company": company,
                     "role": title,
+                    "source_type": "online:linkedin",
                     "apply_target": href or None,
                     "raw_jd": f"Company: {company} | Role: {title} | Location: {loc} | Source: LinkedIn\nPublic LinkedIn posting for {title} at {company} ({loc}).",
                 })
@@ -203,7 +263,9 @@ async def _fetch_linkedin_guest_jobs(client: httpx.AsyncClient, queries: list[st
     return results
 
 
-async def _fetch_ats_boards(client: httpx.AsyncClient, top_skills: list[str], role_level: str) -> list[dict]:
+async def _fetch_ats_boards(
+    client: httpx.AsyncClient, top_skills: list[str], role_level: str, degree_track: str, grad_year: str
+) -> list[dict]:
     results = []
     skill_tokens = {s.lower() for s in top_skills} | {"software", "engineer", "ai", "ml", "backend", "full", "data", "python", "react"}
 
@@ -218,8 +280,16 @@ async def _fetch_ats_boards(client: httpx.AsyncClient, top_skills: list[str], ro
                 desc = job.get("descriptionPlain", "")[:1500]
                 loc = job.get("location", "")
                 apply_url = job.get("applyUrl") or job.get("jobUrl")
-                if matches_role_level(title, desc, role_level) and any(tok in f"{title} {desc[:400]}".lower() for tok in skill_tokens):
-                    results.append({"company": slug.capitalize(), "role": title, "apply_target": apply_url, "raw_jd": f"Company: {slug.capitalize()} | Role: {title} | Location: {loc}\n{desc}"})
+                if matches_candidate_filters(title, desc, role_level, degree_track, grad_year) and any(
+                    tok in f"{title} {desc[:400]}".lower() for tok in skill_tokens
+                ):
+                    results.append({
+                        "company": slug.capitalize(),
+                        "role": title,
+                        "source_type": "online:ashby",
+                        "apply_target": apply_url,
+                        "raw_jd": f"Company: {slug.capitalize()} | Role: {title} | Location: {loc}\n{desc}",
+                    })
         except Exception:
             pass
 
@@ -233,8 +303,16 @@ async def _fetch_ats_boards(client: httpx.AsyncClient, top_skills: list[str], ro
                 title = job.get("title", "")
                 loc = (job.get("location") or {}).get("name", "")
                 apply_url = job.get("absolute_url")
-                if matches_role_level(title, loc, role_level) and any(tok in title.lower() for tok in skill_tokens):
-                    results.append({"company": slug.capitalize(), "role": title, "apply_target": apply_url, "raw_jd": f"Company: {slug.capitalize()} | Role: {title} | Location: {loc}"})
+                if matches_candidate_filters(title, loc, role_level, degree_track, grad_year) and any(
+                    tok in title.lower() for tok in skill_tokens
+                ):
+                    results.append({
+                        "company": slug.capitalize(),
+                        "role": title,
+                        "source_type": "online:greenhouse",
+                        "apply_target": apply_url,
+                        "raw_jd": f"Company: {slug.capitalize()} | Role: {title} | Location: {loc}",
+                    })
         except Exception:
             pass
 
@@ -249,16 +327,30 @@ async def _fetch_ats_boards(client: httpx.AsyncClient, top_skills: list[str], ro
                 loc = (job.get("categories") or {}).get("location", "")
                 desc = job.get("descriptionPlain", "")[:1200]
                 apply_url = job.get("applyUrl") or job.get("hostedUrl")
-                if matches_role_level(title, desc, role_level) and any(tok in f"{title} {desc[:400]}".lower() for tok in skill_tokens):
-                    results.append({"company": slug.capitalize(), "role": title, "apply_target": apply_url, "raw_jd": f"Company: {slug.capitalize()} | Role: {title} | Location: {loc}\n{desc}"})
+                if matches_candidate_filters(title, desc, role_level, degree_track, grad_year) and any(
+                    tok in f"{title} {desc[:400]}".lower() for tok in skill_tokens
+                ):
+                    results.append({
+                        "company": slug.capitalize(),
+                        "role": title,
+                        "source_type": "online:lever",
+                        "apply_target": apply_url,
+                        "raw_jd": f"Company: {slug.capitalize()} | Role: {title} | Location: {loc}\n{desc}",
+                    })
         except Exception:
             pass
 
-    await asyncio.gather(*(poll_ashby(o) for o in PUBLIC_ASHBY_ORGS), *(poll_greenhouse(o) for o in PUBLIC_GREENHOUSE_ORGS), *(poll_lever(o) for o in PUBLIC_LEVER_ORGS))
+    await asyncio.gather(
+        *(poll_ashby(o) for o in PUBLIC_ASHBY_ORGS),
+        *(poll_greenhouse(o) for o in PUBLIC_GREENHOUSE_ORGS),
+        *(poll_lever(o) for o in PUBLIC_LEVER_ORGS),
+    )
     return results
 
 
-async def _fetch_remote_boards(client: httpx.AsyncClient, top_skills: list[str], role_level: str) -> list[dict]:
+async def _fetch_remote_boards(
+    client: httpx.AsyncClient, top_skills: list[str], role_level: str, degree_track: str, grad_year: str
+) -> list[dict]:
     results = []
     skill_tokens = {s.lower() for s in top_skills} | {"software", "engineer", "ai", "ml", "backend", "developer", "python", "react"}
 
@@ -272,8 +364,16 @@ async def _fetch_remote_boards(client: httpx.AsyncClient, top_skills: list[str],
                 company = job.get("company_name", "Startup")
                 url = job.get("url")
                 desc = BeautifulSoup(job.get("description", "")[:1500], "html.parser").get_text(" ", strip=True)
-                if matches_role_level(title, desc, role_level) and any(tok in f"{title} {desc[:300]}".lower() for tok in skill_tokens):
-                    results.append({"company": company, "role": title, "apply_target": url, "raw_jd": f"Company: {company} | Role: {title} | Source: Remotive\n{desc}"})
+                if matches_candidate_filters(title, desc, role_level, degree_track, grad_year) and any(
+                    tok in f"{title} {desc[:300]}".lower() for tok in skill_tokens
+                ):
+                    results.append({
+                        "company": company,
+                        "role": title,
+                        "source_type": "online:remotive",
+                        "apply_target": url,
+                        "raw_jd": f"Company: {company} | Role: {title} | Source: Remotive\n{desc}",
+                    })
         except Exception:
             pass
 
@@ -287,8 +387,16 @@ async def _fetch_remote_boards(client: httpx.AsyncClient, top_skills: list[str],
                 company = job.get("company_name", "Startup")
                 url = job.get("url")
                 desc = BeautifulSoup(job.get("description", "")[:1500], "html.parser").get_text(" ", strip=True)
-                if matches_role_level(title, desc, role_level) and any(tok in f"{title} {desc[:300]}".lower() for tok in skill_tokens):
-                    results.append({"company": company, "role": title, "apply_target": url, "raw_jd": f"Company: {company} | Role: {title} | Source: Arbeitnow\n{desc}"})
+                if matches_candidate_filters(title, desc, role_level, degree_track, grad_year) and any(
+                    tok in f"{title} {desc[:300]}".lower() for tok in skill_tokens
+                ):
+                    results.append({
+                        "company": company,
+                        "role": title,
+                        "source_type": "online:arbeitnow",
+                        "apply_target": url,
+                        "raw_jd": f"Company: {company} | Role: {title} | Source: Arbeitnow\n{desc}",
+                    })
         except Exception:
             pass
 
@@ -296,7 +404,9 @@ async def _fetch_remote_boards(client: httpx.AsyncClient, top_skills: list[str],
     return results
 
 
-async def _fetch_web_search_jobs(client: httpx.AsyncClient, queries: list[str], role_level: str) -> list[dict]:
+async def _fetch_web_search_jobs(
+    client: httpx.AsyncClient, queries: list[str], role_level: str, degree_track: str, grad_year: str
+) -> list[dict]:
     results = []
     for q in queries[:2]:
         dork = f"{q} (site:wellfound.com/jobs OR site:jobs.ashbyhq.com OR site:boards.greenhouse.io OR site:internshala.com OR site:unstop.com)"
@@ -312,10 +422,11 @@ async def _fetch_web_search_jobs(client: httpx.AsyncClient, queries: list[str], 
                     title = a.get_text(strip=True)
                     link = a.get("href", "")
                     snippet = snip.get_text(strip=True) if snip else ""
-                    if matches_role_level(title, snippet, role_level):
+                    if matches_candidate_filters(title, snippet, role_level, degree_track, grad_year):
                         results.append({
                             "company": title.split("-")[-1].strip()[:60] or "Startup",
                             "role": title.split("-")[0].strip()[:80],
+                            "source_type": "online:web_search",
                             "apply_target": link,
                             "raw_jd": f"{title}\n{snippet}\nApply URL: {link}",
                         })
@@ -329,15 +440,19 @@ async def discover_jobs_for_user(
     role_level: str = "internship",
     custom_query: str | None = None,
     location: str = "India",
+    degree_track: str = "btech",
+    grad_year: str = "",
 ) -> tuple[UserSearchProfile, list[NormalizedJob]]:
-    profile = await asyncio.to_thread(build_user_search_profile, resume_chunks, role_level, custom_query, location)
+    profile = await asyncio.to_thread(
+        build_user_search_profile, resume_chunks, role_level, custom_query, location, degree_track, grad_year
+    )
     async with httpx.AsyncClient(follow_redirects=True) as client:
         batches = await asyncio.gather(
-            _fetch_carrerlift_jobs(client, profile.search_queries, location, role_level),
-            _fetch_linkedin_guest_jobs(client, profile.search_queries, location, role_level),
-            _fetch_ats_boards(client, profile.top_skills, role_level),
-            _fetch_remote_boards(client, profile.top_skills, role_level),
-            _fetch_web_search_jobs(client, profile.search_queries, role_level),
+            _fetch_carrerlift_jobs(client, profile.search_queries, location, role_level, degree_track, grad_year),
+            _fetch_linkedin_guest_jobs(client, profile.search_queries, location, role_level, degree_track, grad_year),
+            _fetch_ats_boards(client, profile.top_skills, role_level, degree_track, grad_year),
+            _fetch_remote_boards(client, profile.top_skills, role_level, degree_track, grad_year),
+            _fetch_web_search_jobs(client, profile.search_queries, role_level, degree_track, grad_year),
         )
     adapter = RawTextJobAdapter()
     seen_hashes: set[str] = set()
@@ -345,6 +460,7 @@ async def discover_jobs_for_user(
     for batch in batches:
         for raw_item in batch:
             norm = adapter.parse(raw_item)[0]
+            norm.source_type = raw_item.get("source_type", "online:search")
             if norm.jd_hash not in seen_hashes:
                 seen_hashes.add(norm.jd_hash)
                 normalized_list.append(norm)
