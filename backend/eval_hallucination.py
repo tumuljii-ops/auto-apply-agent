@@ -3,9 +3,14 @@ from dotenv import load_dotenv
 from google import genai
 from pydantic import BaseModel
 
+import time
+from google.genai.errors import ServerError
+
 load_dotenv()
 
 from agents.crag import crag_graph  # noqa: E402
+
+from app.services.jd_parser import FALLBACK_MODELS, genai_client  # noqa: E402
 
 
 class HallucinationVerdict(BaseModel):
@@ -51,7 +56,6 @@ TEST_JOBS = [
 
 
 def judge_draft(resume_chunks: list[str], email_subject: str, email_body: str) -> HallucinationVerdict:
-    client = genai.Client()
     prompt = f"""
     You are a strict fact-checking auditor. Check whether this cold application email claims ANY skill,
     project, tool, or experience that is NOT supported by the candidate's resume chunks below.
@@ -69,15 +73,23 @@ def judge_draft(resume_chunks: list[str], email_subject: str, email_body: str) -
     - Claiming experience, projects, or proficiency in a tool/skill NOT in the resume chunks IS a hallucination.
     """
 
-    res = client.models.generate_content(
-        model="gemini-3.8-flash",
-        contents=prompt,
-        config={
-            "response_mime_type": "application/json",
-            "response_schema": HallucinationVerdict,
-        },
-    )
-    return HallucinationVerdict.model_validate_json(res.text)
+    last_error = None
+    for model_name in FALLBACK_MODELS:
+        try:
+            res = genai_client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config={
+                    "response_mime_type": "application/json",
+                    "response_schema": HallucinationVerdict,
+                },
+            )
+            return HallucinationVerdict.model_validate_json(res.text)
+        except Exception as e:
+            last_error = e
+            continue
+
+    raise RuntimeError(f"All fallback models failed in judge_draft. Last error: {last_error}")
 
 
 def run_eval():
@@ -120,6 +132,7 @@ def run_eval():
         if verdict.unsupported_claims:
             print(f"  Claims : {verdict.unsupported_claims}")
         print(f"  Notes  : {verdict.reason}\n")
+        time.sleep(4)
 
     accuracy = ((total - hallucinated_count) / total) * 100
     print("=" * 50)

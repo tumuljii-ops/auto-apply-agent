@@ -10,16 +10,22 @@ from app.core.config import settings
 redis_client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
 
 # 2. Gemini Client
-genai_client = genai.Client(api_key=settings.GEMINI_API_KEY)
+genai_client = genai.Client(
+    http_options=types.HttpOptions(
+        retry_options=types.HttpRetryOptions(
+            attempts=2,
+            initial_delay=1.0,
+            max_delay=3.0,
+        )
+    )
+)
 
 # 3. Fallback Chain (Less-busy fast models first)
 FALLBACK_MODELS = [
     "gemini-3.5-flash-lite",
-    "gemini-3.7-flash",
-    "gemini-3.5-flash",
+    "gemini-3.6-flash",
     "gemini-3.8-flash",
 ]
-
 
 class ParsedJD(BaseModel):
     required_skills: list[str]
