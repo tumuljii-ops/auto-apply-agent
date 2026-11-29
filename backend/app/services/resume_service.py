@@ -11,7 +11,7 @@ client = genai.Client(api_key=settings.GEMINI_API_KEY)
 
 # Common resume section headings (case-insensitive)
 SECTION_PATTERN = re.compile(
-    r"(?im)^(education|experience|work experience|internships|projects|technical skills|skills|achievements|certifications|publications|leadership)\b.*$"
+    r"(?im)^(education|experience|work experience|internships|projects|technical skills|skills|achievements|certifications|publications|leadership|positions of responsibility)\b.*$"
 )
 
 
