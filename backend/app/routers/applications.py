@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import uuid
 import redis
 from fastapi import APIRouter, Depends, HTTPException
@@ -13,11 +14,28 @@ from agents.crag import crag_graph
 from app.db.models import Application, Job, ResumeChunk, User
 from app.db.session import get_db
 from app.routers.auth import get_current_user
+from app.services.portal_applier import (
+    extract_candidate_profile,
+    launch_playwright_autofill,
+)
 
 router = APIRouter(prefix="/applications", tags=["Applications"])
 redis_client = redis.from_url(
     os.getenv("REDIS_URL", "redis://localhost:6379/0"), decode_responses=True
 )
+
+EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+
+
+def classify_target(target: str | None) -> str:
+    val = (target or "").strip()
+    if not val:
+        return "missing"
+    if EMAIL_RE.match(val):
+        return "email"
+    if val.startswith(("http://", "https://")):
+        return "portal"
+    return "missing"
 
 
 class StartApplicationRequest(BaseModel):
@@ -49,6 +67,7 @@ async def list_applications(
             "company": job.company,
             "role": job.role,
             "apply_target": job.apply_target,
+            "target_type": classify_target(job.apply_target),
             "match_score": app.match_score,
             "status": app.status,
         }
@@ -79,6 +98,13 @@ async def start_application(
     job = await db.get(Job, req.job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
+
+    target_type = classify_target(job.apply_target)
+    if target_type == "missing":
+        raise HTTPException(
+            status_code=400,
+            detail="No apply link or HR email is attached to this job yet. Click 'Find Link' or re-upload the PDF.",
+        )
 
     chunks_result = await db.execute(
         select(ResumeChunk.chunk_text).where(ResumeChunk.user_id == effective_user_id)
@@ -146,6 +172,8 @@ async def start_application(
     return {
         "application_id": str(app_row.id),
         "status": app_row.status,
+        "target_type": target_type,
+        "apply_target": job.apply_target,
         "draft": draft_payload,
     }
 
@@ -167,6 +195,9 @@ async def decide_application(
             detail=f"Application is already {app_row.status}.",
         )
 
+    job = await db.get(Job, app_row.job_id)
+    target_type = classify_target(job.apply_target if job else None)
+
     config = {"configurable": {"thread_id": app_row.thread_id or f"app-{app_row.id}"}}
     try:
         resumed = await asyncio.to_thread(
@@ -183,10 +214,22 @@ async def decide_application(
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"CRAG resume error: {exc}")
 
-    app_row.status = resumed["approval_status"]
-    await db.commit()
+    if not req.approved or resumed["approval_status"] == "REJECTED":
+        app_row.status = "REJECTED"
+        await db.commit()
+        return {
+            "application_id": str(app_row.id),
+            "final_status": app_row.status,
+            "target_type": target_type,
+            "apply_target": job.apply_target if job else None,
+            "final_subject": resumed["email_subject"],
+            "final_body": resumed["email_body"],
+        }
 
-    if app_row.status == "APPROVED":
+    # Route by target type: Email -> Redis SMTP Queue | Portal Link -> PORTAL_READY
+    if target_type == "email":
+        app_row.status = "APPROVED"
+        await db.commit()
         redis_client.lpush(
             "approved_applications_queue",
             json.dumps(
@@ -197,10 +240,53 @@ async def decide_application(
                 }
             ),
         )
+    else:
+        app_row.status = "PORTAL_READY"
+        await db.commit()
 
     return {
         "application_id": str(app_row.id),
         "final_status": app_row.status,
+        "target_type": target_type,
+        "apply_target": job.apply_target if job else None,
         "final_subject": resumed["email_subject"],
         "final_body": resumed["email_body"],
+    }
+
+
+@router.post("/{application_id}/launch-portal")
+async def launch_portal_assistant(
+    application_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Launches Playwright browser auto-fill for portal links and pauses before Submit."""
+    app_row = await db.get(Application, application_id)
+    if not app_row or app_row.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    job = await db.get(Job, app_row.job_id)
+    if not job or not (job.apply_target or "").startswith(("http://", "https://")):
+        raise HTTPException(
+            status_code=400, detail="No valid portal URL for this application."
+        )
+
+    chunks_res = await db.execute(
+        select(ResumeChunk.chunk_text).where(ResumeChunk.user_id == current_user.id)
+    )
+    chunks = [r[0] for r in chunks_res.all()]
+    profile = await asyncio.to_thread(
+        extract_candidate_profile, chunks, current_user.email
+    )
+
+    cover_note = (
+        f"Hi {job.company} team, I am applying for the {job.role} position. "
+        f"My background in {', '.join((job.parsed_jd_json or {}).get('required_skills', [])[:4]) or 'Software & AI Engineering'} "
+        "closely aligns with this role."
+    )
+    result = await launch_playwright_autofill(job.apply_target, profile, cover_note)
+    return {
+        "apply_target": job.apply_target,
+        "profile": profile.model_dump(),
+        **result,
     }

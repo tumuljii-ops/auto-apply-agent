@@ -1,14 +1,22 @@
 import asyncio
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from urllib.parse import quote_plus
+import httpx
+from bs4 import BeautifulSoup
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from google.genai import types
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Job, User
+from app.db.models import Job, ResumeChunk, User
 from app.db.session import get_db
 from app.routers.auth import get_current_user
 from app.schemas.job import NormalizedJob, RawTextJobRequest
+from app.services.discovery import (
+    USER_AGENT,
+    discover_jobs_for_user,
+    matches_role_level,
+)
 from app.services.ingestion import ExcelJobAdapter, RawTextJobAdapter
 from app.services.jd_parser import FALLBACK_MODELS, genai_client, parse_jd_with_cache
 from app.services.resume_service import extract_text_from_pdf
@@ -31,38 +39,72 @@ class PDFJobExtractionResult(BaseModel):
     jobs: list[PDFExtractedJob]
 
 
+class DiscoverJobsRequest(BaseModel):
+    role_level: str = "internship"  # "internship" | "fresher" | "all"
+    custom_query: str | None = None
+    location: str = "India"
+
+
 def _extract_pdf_text_with_links(file_bytes: bytes) -> str:
-    """Extracts PDF text while attaching embedded hyperlink URLs inline to their row."""
+    """Extracts PDF text and attaches embedded hyperlink URLs directly to their table row."""
     try:
         import fitz  # PyMuPDF
 
         doc = fitz.open(stream=file_bytes, filetype="pdf")
         pages_out = []
         for page in doc:
-            links = [
-                (fitz.Rect(lk["from"]) + (-2, -2, 2, 2), lk["uri"])
+            raw_links = [
+                (fitz.Rect(lk["from"]), lk["uri"])
                 for lk in page.get_links()
                 if lk.get("uri")
+                and str(lk.get("uri")).startswith(("http://", "https://", "mailto:"))
             ]
             words = page.get_text("words")
             if not words:
                 pages_out.append(page.get_text("text"))
                 continue
 
-            used_uris = set()
-            lines: dict[tuple[int, int], list[str]] = {}
-            for x0, y0, x1, y1, word, block_no, line_no, _ in words:
-                cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-                matched_uri = None
-                for rect, uri in links:
-                    if rect.contains((cx, cy)) and uri not in used_uris:
-                        matched_uri = uri
-                        used_uris.add(uri)
+            enriched_words = []
+            for x0, y0, x1, y1, word, _, _, _ in words:
+                w_rect = fitz.Rect(x0 - 3, y0 - 3, x1 + 3, y1 + 3)
+                attached_uri = None
+                for l_rect, uri in raw_links:
+                    if w_rect.intersects(l_rect):
+                        attached_uri = uri
                         break
-                token = f"{word} ({matched_uri})" if matched_uri else word
-                lines.setdefault((block_no, line_no), []).append(token)
+                enriched_words.append((x0, (y0 + y1) / 2.0, word, attached_uri))
 
-            page_lines = [" ".join(tokens) for _, tokens in sorted(lines.items())]
+            enriched_words.sort(key=lambda t: (round(t[1] / 5.0), t[0]))
+            rows: list[list[tuple[float, float, str, str | None]]] = []
+            for item in enriched_words:
+                if not rows or abs(item[1] - rows[-1][0][1]) > 6.5:
+                    rows.append([item])
+                else:
+                    rows[-1].append(item)
+
+            page_lines = []
+            for row in rows:
+                row.sort(key=lambda t: t[0])
+                row_y = sum(t[1] for t in row) / len(row)
+                row_uris: list[str] = []
+                tokens: list[str] = []
+                for _, _, w, uri in row:
+                    tokens.append(w)
+                    if uri and uri not in row_uris:
+                        row_uris.append(uri)
+
+                if not row_uris:
+                    for l_rect, uri in raw_links:
+                        l_cy = (l_rect.y0 + l_rect.y1) / 2.0
+                        if abs(l_cy - row_y) <= 7.0 and uri not in row_uris:
+                            row_uris.append(uri)
+
+                line_str = " ".join(tokens)
+                if row_uris:
+                    clean_uris = [u.replace("mailto:", "") for u in row_uris]
+                    line_str = f"{line_str} | Apply URL: {' '.join(clean_uris)}"
+                page_lines.append(line_str)
+
             pages_out.append("\n".join(page_lines))
         return "\n\n".join(pages_out)
     except Exception:
@@ -70,17 +112,17 @@ def _extract_pdf_text_with_links(file_bytes: bytes) -> str:
 
 
 def _extract_jobs_from_pdf_text(raw_text: str) -> list[PDFExtractedJob]:
-    """Uses Gemini structured output to split a single JD or a 100-row hiring table into individual jobs."""
+    """Splits a single JD or a multi-row startup table into individual jobs."""
     prompt = (
         "Extract ALL job openings from the document below.\n"
-        "- If the document is a table or directory of multiple startups/companies hiring "
-        "(e.g., 50 or 100 rows), extract EVERY SINGLE company row as a separate item in `jobs`. "
-        "Do NOT merge multiple companies into one job and do NOT skip rows.\n"
+        "- If the document is a table or directory of multiple startups/companies hiring, "
+        "extract EVERY SINGLE company row as a separate item in `jobs`. Do NOT merge companies.\n"
         "- If the document is a single job description, return 1 item in `jobs`.\n"
-        "- For each item, extract: `company`, `role` (open roles), `apply_target` (the exact URL "
-        "in parentheses next to Apply or HR email if present, else null), `location`, `compensation`, "
-        "`sector`, `required_skills` (explicitly listed or strongly implied by the role/sector), "
-        "and a concise 1-2 sentence `description_summary`.\n\n"
+        "- CRITICAL for `apply_target`: Look for `| Apply URL: https://...` on that company's row "
+        "or an HR email address, and copy the exact URL or email into `apply_target`. "
+        "Never invent a URL; if none exists on that row, set `apply_target` to null.\n"
+        "- Also extract: `company`, `role`, `location`, `compensation`, `sector`, "
+        "`required_skills`, and a concise 1-2 sentence `description_summary`.\n\n"
         f"DOCUMENT TEXT:\n{raw_text}"
     )
 
@@ -120,12 +162,22 @@ async def _process_and_store_job(
     result = await db.execute(select(Job).where(Job.jd_hash == job_data.jd_hash))
     existing_job = result.scalar_one_or_none()
     if existing_job:
+        updated = False
+        if job_data.apply_target and existing_job.apply_target != job_data.apply_target:
+            existing_job.apply_target = job_data.apply_target
+            updated = True
+        if pre_parsed_jd is not None:
+            existing_job.parsed_jd_json = pre_parsed_jd
+            updated = True
+        if updated:
+            await db.commit()
+            await db.refresh(existing_job)
         return {
             "job_id": str(existing_job.id),
             "company": existing_job.company,
             "role": existing_job.role,
             "apply_target": existing_job.apply_target,
-            "status": "deduplicated_from_db",
+            "status": "updated_existing_job" if updated else "deduplicated_from_db",
             "parsed_jd": existing_job.parsed_jd_json,
         }
 
@@ -161,60 +213,125 @@ async def _process_and_store_job(
     }
 
 
+@router.post("/{job_id}/find-link")
+async def find_missing_apply_link(
+    job_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Searches public job boards for a direct apply URL when a PDF/row lacked a link."""
+    import uuid
+
+    job = await db.get(Job, uuid.UUID(job_id))
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+
+    query = f"{job.company} {job.role} careers apply (site:wellfound.com OR site:jobs.ashbyhq.com OR site:boards.greenhouse.io OR site:linkedin.com/jobs)"
+    found_url = None
+    async with httpx.AsyncClient(follow_redirects=True) as client:
+        try:
+            resp = await client.get(
+                f"https://html.duckduckgo.com/html/?q={quote_plus(query)}",
+                headers={"User-Agent": USER_AGENT},
+                timeout=10.0,
+            )
+            if resp.status_code == 200:
+                soup = BeautifulSoup(resp.text, "html.parser")
+                a = soup.select_one(".result__a")
+                if a and a.get("href", "").startswith("http"):
+                    found_url = a.get("href")
+        except Exception:
+            pass
+
+    if not found_url:
+        found_url = f"https://www.google.com/search?q={quote_plus(f'{job.company} {job.role} apply')}"
+
+    job.apply_target = found_url
+    await db.commit()
+    return {"job_id": str(job.id), "apply_target": found_url}
+
+
+@router.post("/discover", status_code=status.HTTP_201_CREATED)
+async def discover_personalized_jobs(
+    req: DiscoverJobsRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Fetches live internships/jobs tailored to the logged-in user's resume."""
+    chunks_res = await db.execute(
+        select(ResumeChunk.chunk_text).where(ResumeChunk.user_id == current_user.id)
+    )
+    resume_chunks = [row[0] for row in chunks_res.all()]
+    if not resume_chunks:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Upload your resume PDF first so the agent can match jobs to your profile.",
+        )
+
+    profile, normalized_jobs = await discover_jobs_for_user(
+        resume_chunks=resume_chunks,
+        role_level=req.role_level,
+        custom_query=req.custom_query,
+        location=req.location,
+    )
+
+    stored = []
+    for job_data in normalized_jobs:
+        res = await _process_and_store_job(job_data, db)
+        stored.append(res)
+
+    return {
+        "role_level": req.role_level,
+        "search_queries_used": profile.search_queries,
+        "matched_profile_skills": profile.top_skills,
+        "total_discovered": len(stored),
+        "jobs": stored,
+    }
+
+
 @router.post("/ingest/text", status_code=status.HTTP_201_CREATED)
 async def ingest_raw_text(
     payload: RawTextJobRequest,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Pasted JD / forwarded email text ko normalize, parse aur DB mein save karta hai."""
     adapter = RawTextJobAdapter()
     normalized_jobs = adapter.parse(payload.model_dump())
-    result = await _process_and_store_job(normalized_jobs[0], db)
-    return result
+    return await _process_and_store_job(normalized_jobs[0], db)
 
 
 @router.post("/ingest/file", status_code=status.HTTP_201_CREATED)
 async def ingest_excel_or_csv(
     file: UploadFile = File(...),
+    role_level: str = Query("all"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """PDF (single JD ya multi-startup table), Excel (.xlsx/.xls), ya CSV se jobs ingest karta hai."""
     if not file.filename:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Missing filename.",
-        )
+        raise HTTPException(status_code=400, detail="Missing filename.")
 
     lower_name = file.filename.lower()
     if not lower_name.endswith((".pdf", ".xlsx", ".xls", ".csv")):
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=400,
             detail="Only .pdf, .xlsx, .xls, or .csv files are supported.",
         )
 
     file_bytes = await file.read()
 
-    # 1. Handle PDF (Single JD or Multi-Row Startup Hiring Sheet)
     if lower_name.endswith(".pdf"):
         raw_text = _extract_pdf_text_with_links(file_bytes)
         if not raw_text.strip():
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Could not extract text from PDF. Make sure it is not a scanned image.",
+                status_code=400, detail="Could not extract text from PDF."
             )
 
         extracted_items = await asyncio.to_thread(_extract_jobs_from_pdf_text, raw_text)
-        if not extracted_items:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No job openings could be extracted from this PDF.",
-            )
-
         adapter = RawTextJobAdapter()
         results = []
         for item in extracted_items:
+            if not matches_role_level(item.role, item.description_summary, role_level):
+                continue
             rich_jd = (
                 f"Company: {item.company} | Role: {item.role} | "
                 f"Sector: {item.sector or 'N/A'} | Location: {item.location or 'N/A'} | "
@@ -241,49 +358,42 @@ async def ingest_excel_or_csv(
             res = await _process_and_store_job(normalized, db, pre_parsed_jd=pre_parsed)
             results.append(res)
 
-        return {
-            "total_processed": len(results),
-            "jobs": results,
-        }
+        return {"total_processed": len(results), "jobs": results}
 
-    # 2. Handle Bulk Excel / CSV Sheets
     adapter = ExcelJobAdapter(file.filename)
     normalized_jobs = adapter.parse(file_bytes)
-
-    if not normalized_jobs:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No job rows found in the uploaded file.",
-        )
-
     results = []
     for job_data in normalized_jobs:
+        if not matches_role_level(job_data.role, job_data.raw_jd, role_level):
+            continue
         res = await _process_and_store_job(job_data, db)
         results.append(res)
 
-    return {
-        "total_processed": len(results),
-        "jobs": results,
-    }
+    return {"total_processed": len(results), "jobs": results}
 
 
 @router.get("/")
 async def list_jobs(
-    limit: int = 100,
+    limit: int = 200,
+    role_level: str = Query("all"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Ingested jobs ki list dekhne ke liye."""
-    stmt = select(Job).order_by(Job.created_at.desc()).limit(limit)
+    stmt = select(Job).order_by(Job.created_at.desc()).limit(max(limit, 200))
     jobs = (await db.execute(stmt)).scalars().all()
-    return [
-        {
-            "job_id": str(j.id),
-            "company": j.company,
-            "role": j.role,
-            "source_type": j.source_type,
-            "apply_target": j.apply_target,
-            "required_skills": (j.parsed_jd_json or {}).get("required_skills", []),
-        }
-        for j in jobs
-    ]
+    filtered = []
+    for j in jobs:
+        summary = (j.parsed_jd_json or {}).get("summary", "")
+        if not matches_role_level(j.role, summary, role_level):
+            continue
+        filtered.append(
+            {
+                "job_id": str(j.id),
+                "company": j.company,
+                "role": j.role,
+                "source_type": j.source_type,
+                "apply_target": j.apply_target,
+                "required_skills": (j.parsed_jd_json or {}).get("required_skills", []),
+            }
+        )
+    return filtered

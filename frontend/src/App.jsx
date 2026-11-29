@@ -9,8 +9,10 @@ import {
   LogOut,
   Mail,
   Plus,
+  Search,
   Send,
   Sparkles,
+  Trash2,
   Upload,
   XCircle,
   Zap,
@@ -24,6 +26,9 @@ export default function App() {
   const [authMode, setAuthMode] = useState("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [roleLevel, setRoleLevel] = useState("internship");
+  const [discoverQuery, setDiscoverQuery] = useState("");
+  const [discovering, setDiscovering] = useState(false);
 
   const [activeTab, setActiveTab] = useState("discover");
   const [autopilot, setAutopilot] = useState(true);
@@ -37,33 +42,29 @@ export default function App() {
     }
   });
 
-  // Manual JD form state
   const [showIngest, setShowIngest] = useState(false);
   const [company, setCompany] = useState("");
   const [role, setRole] = useState("");
   const [applyTarget, setApplyTarget] = useState("");
   const [rawJd, setRawJd] = useState("");
 
-  // Resume state (clean user-facing status only)
-  const [resumeUploaded, setResumeUploaded] = useState(() =>
-    localStorage.getItem("aa_resume_ready") === "true"
+  const [resumeUploaded, setResumeUploaded] = useState(
+    () => localStorage.getItem("aa_resume_ready") === "true"
   );
-  const [resumeFileName, setResumeFileName] = useState(() =>
-    localStorage.getItem("aa_resume_name") || ""
+  const [resumeFileName, setResumeFileName] = useState(
+    () => localStorage.getItem("aa_resume_name") || ""
   );
 
-  // Review Modal state
   const [reviewItem, setReviewItem] = useState(null);
   const [editSubject, setEditSubject] = useState("");
   const [editBody, setEditBody] = useState("");
 
-  // UI feedback
   const [loadingId, setLoadingId] = useState(null);
   const [banner, setBanner] = useState(null);
 
   const notify = (type, message) => {
     setBanner({ type, message });
-    setTimeout(() => setBanner(null), 5000);
+    setTimeout(() => setBanner(null), 6500);
   };
 
   const saveDraftCache = (next) => {
@@ -89,18 +90,20 @@ export default function App() {
     if (!token) return;
     (async () => {
       try {
-        const me = await apiFetch("/auth/me");
-        setUser(me);
+        if (!user) {
+          const me = await apiFetch("/auth/me");
+          setUser(me);
+        }
         await refreshData();
       } catch {
         handleLogout();
       }
     })();
-  }, [token]);
+  }, [token, roleLevel]);
 
   async function refreshData() {
     const [jobList, appList, resumeStatus] = await Promise.all([
-      apiFetch("/jobs/?limit=50"),
+      apiFetch(`/jobs/?limit=200&role_level=${roleLevel}`),
       apiFetch("/applications/"),
       apiFetch("/resume/status"),
     ]);
@@ -116,6 +119,88 @@ export default function App() {
       setResumeFileName("");
     }
     return { jobList, appList };
+  }
+
+  async function handleClearJobs() {
+    setLoadingId("clear-jobs");
+    try {
+      await apiFetch("/jobs/clear", { method: "DELETE" });
+      await refreshData();
+      notify("success", "Cleared old jobs! Click 'Find Jobs for My Resume' to fetch fresh openings.");
+    } catch (err) {
+      notify("error", err.message);
+    } finally {
+      setLoadingId(null);
+    }
+  }
+
+  async function handleDiscoverJobs() {
+    setDiscovering(true);
+    try {
+      const data = await apiFetch("/jobs/discover", {
+        method: "POST",
+        body: JSON.stringify({
+          role_level: roleLevel,
+          custom_query: discoverQuery.trim() || null,
+          location: "India",
+        }),
+      });
+      await refreshData();
+      const skillsNote = data.matched_profile_skills?.length
+        ? ` (${data.matched_profile_skills.slice(0, 4).join(", ")})`
+        : "";
+      notify(
+        "success",
+        `Fetched ${data.total_discovered} ${roleLevel} opening(s) across LinkedIn, Carrerlift, Ashby, Greenhouse, Lever & Remote boards${skillsNote}!`
+      );
+    } catch (err) {
+      notify("error", err.message);
+      if (err.message.toLowerCase().includes("resume")) {
+        setActiveTab("resume");
+      }
+    } finally {
+      setDiscovering(false);
+    }
+  }
+
+  async function handleFindLink(job) {
+    setLoadingId(`link-${job.job_id}`);
+    try {
+      await apiFetch(`/jobs/${job.job_id}/find-link`, { method: "POST" });
+      notify("success", `Attached apply link for ${job.company}!`);
+      await refreshData();
+    } catch (err) {
+      notify("error", err.message);
+    } finally {
+      setLoadingId(null);
+    }
+  }
+
+  async function handleLaunchPortal(applicationId, applyUrl) {
+    setLoadingId(`portal-${applicationId}`);
+    const pitchText = draftCache[applicationId]?.email_body || "";
+    if (pitchText && navigator.clipboard) {
+      navigator.clipboard.writeText(pitchText).catch(() => {});
+    }
+    try {
+      const res = await apiFetch(`/applications/${applicationId}/launch-portal`, {
+        method: "POST",
+      });
+      if (res.launched) {
+        notify(
+          "success",
+          "Chromium opened & pre-filled from your resume (pitch also copied to clipboard). Verify & click Submit!"
+        );
+      } else {
+        window.open(applyUrl, "_blank", "noopener,noreferrer");
+        notify("success", "Opened portal link in new tab (tailored pitch copied to clipboard)!");
+      }
+    } catch {
+      window.open(applyUrl, "_blank", "noopener,noreferrer");
+      notify("success", "Opened portal link in new tab!");
+    } finally {
+      setLoadingId(null);
+    }
   }
 
   async function handleAuth(e) {
@@ -134,7 +219,7 @@ export default function App() {
       });
       localStorage.setItem("aa_token", res.access_token);
       setToken(res.access_token);
-      notify("success", "Welcome! Upload your resume or drop a job sheet to begin.");
+      notify("success", "Welcome! Click 'Find Jobs for My Resume' to fetch matching openings.");
     } catch (err) {
       notify("error", err.message);
     } finally {
@@ -152,22 +237,24 @@ export default function App() {
     setResumeFileName("");
   }
 
-  // Runs CRAG drafting (+ auto-queues if Autopilot is ON) for a list of jobs
   async function runAgentOnJobs(targetJobs) {
-    if (!targetJobs.length) return;
+    const actionable = targetJobs.filter((j) => Boolean(j.apply_target));
+    if (!actionable.length) {
+      notify("error", "No jobs with apply links or emails found in this batch.");
+      return;
+    }
     setLoadingId("autopilot-batch");
-    let queuedCount = 0;
-    let draftCount = 0;
+    let doneCount = 0;
     const nextCache = { ...draftCache };
 
-    for (const job of targetJobs) {
+    for (const job of actionable) {
       try {
         const started = await apiFetch("/applications/start", {
           method: "POST",
           body: JSON.stringify({ job_id: job.job_id }),
         });
         nextCache[started.application_id] = started.draft;
-        draftCount += 1;
+        doneCount += 1;
 
         if (autopilot) {
           await apiFetch(`/applications/${started.application_id}/decision`, {
@@ -178,12 +265,10 @@ export default function App() {
               edited_body: started.draft?.email_body,
             }),
           });
-          queuedCount += 1;
         }
       } catch (err) {
-        // If resume isn't uploaded yet, stop early and guide the user
         if (err.message.toLowerCase().includes("resume")) {
-          notify("error", "Please upload your PDF resume first so the agent can apply.");
+          notify("error", "Please upload your PDF resume first.");
           setActiveTab("resume");
           setLoadingId(null);
           return;
@@ -195,14 +280,14 @@ export default function App() {
     await refreshData();
     setLoadingId(null);
 
-    if (autopilot && queuedCount > 0) {
+    if (doneCount > 0) {
       notify(
         "success",
-        `Autopilot drafted & queued ${queuedCount} application(s) for execution!`
+        autopilot
+          ? `Prepared ${doneCount} application(s)! Open any portal link in Applications for final submission.`
+          : `Generated ${doneCount} tailored draft(s) ready for review.`
       );
-      setActiveTab("applications");
-    } else if (draftCount > 0) {
-      notify("success", `Generated ${draftCount} tailored draft(s) ready for your review.`);
+      if (autopilot) setActiveTab("applications");
     }
   }
 
@@ -225,8 +310,7 @@ export default function App() {
       setRawJd("");
       setShowIngest(false);
       await refreshData();
-
-      if (autopilot) {
+      if (autopilot && res.apply_target) {
         await runAgentOnJobs([res]);
       } else {
         notify("success", `Added ${res.company} — ${res.role}.`);
@@ -249,15 +333,8 @@ export default function App() {
         method: "POST",
         body: form,
       });
-      const { appList } = await refreshData();
-      const alreadyStarted = new Set(appList.map((a) => a.job_id));
-      const freshJobs = (res.jobs || []).filter((j) => !alreadyStarted.has(j.job_id));
-
-      if (autopilot && freshJobs.length > 0) {
-        await runAgentOnJobs(freshJobs);
-      } else {
-        notify("success", `Imported ${res.total_processed} job(s) from ${file.name}.`);
-      }
+      await refreshData();
+      notify("success", `Imported ${res.total_processed} job(s) from ${file.name}.`);
     } catch (err) {
       notify("error", err.message);
     } finally {
@@ -281,7 +358,7 @@ export default function App() {
       setResumeFileName(file.name);
       localStorage.setItem("aa_resume_ready", "true");
       localStorage.setItem("aa_resume_name", file.name);
-      notify("success", "Resume saved! Your agent is ready to apply.");
+      notify("success", "Resume saved! Click 'Find Jobs for My Resume' to discover matching roles.");
     } catch (err) {
       notify("error", err.message);
     } finally {
@@ -301,7 +378,7 @@ export default function App() {
       saveDraftCache(nextCache);
 
       if (autopilot) {
-        await apiFetch(`/applications/${res.application_id}/decision`, {
+        const dec = await apiFetch(`/applications/${res.application_id}/decision`, {
           method: "POST",
           body: JSON.stringify({
             approved: true,
@@ -309,8 +386,12 @@ export default function App() {
             edited_body: res.draft?.email_body,
           }),
         });
-        notify("success", `Auto-queued application for ${job.company}!`);
         await refreshData();
+        if (dec.target_type === "portal" && dec.apply_target) {
+          await handleLaunchPortal(res.application_id, dec.apply_target);
+        } else {
+          notify("success", `Queued email outreach for ${job.company}!`);
+        }
       } else {
         openReviewModal(
           res.application_id,
@@ -353,14 +434,15 @@ export default function App() {
           edited_body: editBody,
         }),
       });
-      notify(
-        "success",
-        approved
-          ? "Approved & queued for sending!"
-          : "Draft skipped."
-      );
       setReviewItem(null);
       await refreshData();
+      if (!approved) {
+        notify("success", "Draft skipped.");
+      } else if (res.target_type === "portal" && res.apply_target) {
+        await handleLaunchPortal(res.application_id, res.apply_target);
+      } else {
+        notify("success", "Approved & queued for Gmail SMTP dispatch!");
+      }
       if (res.final_status) setActiveTab("applications");
     } catch (err) {
       notify("error", err.message);
@@ -369,7 +451,6 @@ export default function App() {
     }
   }
 
-  // ---------------- AUTH SCREEN ----------------
   if (!token) {
     return (
       <div className="min-h-screen bg-[#F6F8F7] text-slate-800 flex items-center justify-center p-4">
@@ -383,7 +464,7 @@ export default function App() {
                 Auto-Apply AI
               </h1>
               <p className="text-xs text-slate-500">
-                Autonomous, Hallucination-Free Job Outreach
+                Multi-Platform Job Discovery & CRAG Auto-Apply
               </p>
             </div>
           </div>
@@ -396,16 +477,14 @@ export default function App() {
 
           <form onSubmit={handleAuth} className="space-y-4">
             <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                Email
-              </label>
+              <label className="block text-xs font-medium text-slate-600 mb-1.5">Email</label>
               <input
                 type="email"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@nitkkr.ac.in"
-                className="w-full rounded-xl bg-slate-50/70 border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-500/15 transition"
+                className="w-full rounded-xl bg-slate-50/70 border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 focus:bg-white focus:outline-none focus:border-teal-500"
               />
             </div>
             <div>
@@ -419,13 +498,13 @@ export default function App() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full rounded-xl bg-slate-50/70 border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-500/15 transition"
+                className="w-full rounded-xl bg-slate-50/70 border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 focus:bg-white focus:outline-none focus:border-teal-500"
               />
             </div>
             <button
               type="submit"
               disabled={loadingId === "auth"}
-              className="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-medium text-sm shadow-xs transition flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-medium text-sm flex items-center justify-center gap-2 cursor-pointer"
             >
               {loadingId === "auth" && <Loader2 className="h-4 w-4 animate-spin" />}
               {authMode === "login" ? "Sign In" : "Create Account"}
@@ -434,42 +513,36 @@ export default function App() {
 
           <button
             onClick={() => setAuthMode(authMode === "login" ? "signup" : "login")}
-            className="w-full mt-5 text-xs text-slate-500 hover:text-teal-700 transition cursor-pointer"
+            className="w-full mt-5 text-xs text-slate-500 hover:text-teal-700 cursor-pointer"
           >
-            {authMode === "login"
-              ? "Need an account? Sign up"
-              : "Already have an account? Sign in"}
+            {authMode === "login" ? "Need an account? Sign up" : "Already have an account? Sign in"}
           </button>
         </div>
       </div>
     );
   }
 
-  // ---------------- MAIN DASHBOARD ----------------
   const appByJobId = Object.fromEntries(applications.map((a) => [a.job_id, a]));
-  const unappliedJobs = jobs.filter((j) => !appByJobId[j.job_id]);
+  const unappliedJobs = jobs.filter((j) => !appByJobId[j.job_id] && Boolean(j.apply_target));
   const pendingCount = applications.filter((a) => a.status === "PENDING_APPROVAL").length;
-  const approvedCount = applications.filter((a) => a.status === "APPROVED").length;
+  const activeCount = applications.filter((a) =>
+    ["APPROVED", "SENT", "PORTAL_READY"].includes(a.status)
+  ).length;
 
   return (
     <div className="min-h-screen bg-[#F6F8F7] text-slate-800">
-      {/* Top Navbar */}
       <header className="border-b border-slate-200/80 bg-white/85 backdrop-blur sticky top-0 z-20">
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="h-9 w-9 rounded-xl bg-teal-50 border border-teal-200/70 flex items-center justify-center">
               <Sparkles className="h-4 w-4 text-teal-600" />
             </div>
-            <span className="font-semibold tracking-tight text-slate-800">
-              Auto-Apply AI
-            </span>
+            <span className="font-semibold tracking-tight text-slate-800">Auto-Apply AI</span>
           </div>
 
           <div className="flex items-center gap-3">
-            {/* Autopilot Mode Toggle */}
             <button
               onClick={() => setAutopilot(!autopilot)}
-              title="When ON, the agent automatically drafts and queues applications as soon as jobs are added."
               className={`flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full border transition cursor-pointer ${
                 autopilot
                   ? "bg-teal-50 text-teal-700 border-teal-200"
@@ -483,7 +556,7 @@ export default function App() {
             <span className="text-xs text-slate-500 hidden md:inline">{user?.email}</span>
             <button
               onClick={handleLogout}
-              className="flex items-center gap-1.5 text-xs text-slate-600 hover:text-slate-900 px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 hover:bg-slate-100 transition cursor-pointer"
+              className="flex items-center gap-1.5 text-xs text-slate-600 hover:text-slate-900 px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 hover:bg-slate-100 cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" /> Logout
             </button>
@@ -492,31 +565,26 @@ export default function App() {
       </header>
 
       <main className="max-w-6xl mx-auto px-6 py-8">
-        {/* Alert Toast */}
         {banner && (
           <div
-            className={`mb-6 p-3.5 rounded-xl border text-sm flex items-center justify-between shadow-2xs ${
+            className={`mb-6 p-3.5 rounded-xl border text-sm flex items-center justify-between ${
               banner.type === "error"
                 ? "bg-rose-50 border-rose-200 text-rose-700"
                 : "bg-emerald-50 border-emerald-200 text-emerald-700"
             }`}
           >
             <span>{banner.message}</span>
-            <button
-              onClick={() => setBanner(null)}
-              className="text-xs font-medium opacity-75 hover:opacity-100 cursor-pointer"
-            >
+            <button onClick={() => setBanner(null)} className="text-xs font-medium cursor-pointer">
               Dismiss
             </button>
           </div>
         )}
 
-        {/* Quick Onboarding Nudge if Resume Not Uploaded Yet */}
         {!resumeUploaded && (
           <div className="mb-6 p-4 rounded-2xl bg-teal-50/80 border border-teal-200/80 flex flex-wrap items-center justify-between gap-4">
             <div className="text-sm text-teal-900">
               <strong>Step 1:</strong> Upload your PDF resume so the agent knows your real
-              projects and skills before applying.
+              projects and skills before discovering or applying to roles.
             </div>
             <button
               onClick={() => setActiveTab("resume")}
@@ -527,7 +595,6 @@ export default function App() {
           </div>
         )}
 
-        {/* KPI Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
           <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-2xs">
             <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
@@ -549,30 +616,21 @@ export default function App() {
           </div>
           <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-2xs">
             <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
-              <span>QUEUED TO APPLY</span>
+              <span>READY / SUBMITTED</span>
               <div className="h-7 w-7 rounded-lg bg-emerald-50 flex items-center justify-center">
                 <CheckCircle2 className="h-4 w-4 text-emerald-600" />
               </div>
             </div>
-            <div className="text-2xl font-bold text-emerald-600">{approvedCount}</div>
+            <div className="text-2xl font-bold text-emerald-600">{activeCount}</div>
           </div>
         </div>
 
-        {/* Navigation Tabs */}
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200/80 pb-4 mb-6">
           <div className="flex gap-2">
             {[
               { id: "discover", label: "Jobs & Auto-Apply", icon: Briefcase },
-              {
-                id: "applications",
-                label: `Applications (${applications.length})`,
-                icon: Send,
-              },
-              {
-                id: "resume",
-                label: resumeUploaded ? "My Resume ✓" : "My Resume",
-                icon: FileText,
-              },
+              { id: "applications", label: `Applications (${applications.length})`, icon: Send },
+              { id: "resume", label: resumeUploaded ? "My Resume ✓" : "My Resume", icon: FileText },
             ].map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
@@ -595,11 +653,21 @@ export default function App() {
 
           {activeTab === "discover" && (
             <div className="flex flex-wrap items-center gap-2">
+              {jobs.length > 0 && (
+                <button
+                  onClick={handleClearJobs}
+                  disabled={loadingId === "clear-jobs"}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-medium cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Clear Old Jobs
+                </button>
+              )}
+
               {unappliedJobs.length > 0 && (
                 <button
                   onClick={() => runAgentOnJobs(unappliedJobs)}
                   disabled={loadingId === "autopilot-batch"}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium transition cursor-pointer shadow-2xs"
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer"
                 >
                   {loadingId === "autopilot-batch" ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -610,7 +678,7 @@ export default function App() {
                 </button>
               )}
 
-              <label className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-slate-200/80 hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer transition shadow-2xs">
+              <label className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-slate-200/80 hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer">
                 {loadingId === "ingest-file" ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-600" />
                 ) : (
@@ -627,7 +695,7 @@ export default function App() {
 
               <button
                 onClick={() => setShowIngest(!showIngest)}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium transition cursor-pointer shadow-2xs"
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5" /> Paste JD
               </button>
@@ -635,22 +703,58 @@ export default function App() {
           )}
         </div>
 
-        {/* ---------------- TAB 1: JOBS & AUTO-APPLY ---------------- */}
         {activeTab === "discover" && (
           <div className="space-y-6">
+            <div className="flex flex-wrap items-center gap-3 p-3.5 bg-white rounded-2xl border border-slate-200/80 shadow-2xs">
+              <select
+                value={roleLevel}
+                onChange={(e) => setRoleLevel(e.target.value)}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-slate-50 focus:outline-none focus:border-teal-500 cursor-pointer"
+              >
+                <option value="internship">Internships Only</option>
+                <option value="fresher">Fresher / Entry-Level</option>
+                <option value="all">All Roles (100+)</option>
+              </select>
+
+              <input
+                type="text"
+                value={discoverQuery}
+                onChange={(e) => setDiscoverQuery(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && handleDiscoverJobs()}
+                placeholder="Optional role keyword (e.g. AI, Python, Backend)..."
+                className="flex-1 min-w-[210px] px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50/70 text-xs text-slate-800 focus:bg-white focus:outline-none focus:border-teal-500"
+              />
+
+              <button
+                onClick={handleDiscoverJobs}
+                disabled={discovering}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold disabled:opacity-60 cursor-pointer"
+              >
+                {discovering ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Searching 8 Platforms...
+                  </>
+                ) : (
+                  <>
+                    <Search className="h-3.5 w-3.5" />
+                    Find Jobs for My Resume
+                  </>
+                )}
+              </button>
+            </div>
+
             {showIngest && (
               <form
                 onSubmit={handleIngestText}
                 className="bg-white border border-slate-200/80 rounded-2xl p-6 space-y-4 shadow-xs"
               >
                 <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-slate-800">
-                    Add Job Description
-                  </h2>
+                  <h2 className="text-sm font-semibold text-slate-800">Add Job Description</h2>
                   <button
                     type="button"
                     onClick={() => setShowIngest(false)}
-                    className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+                    className="text-xs text-slate-500 cursor-pointer"
                   >
                     Close
                   </button>
@@ -661,20 +765,20 @@ export default function App() {
                     placeholder="Company (e.g. Razorpay)"
                     value={company}
                     onChange={(e) => setCompany(e.target.value)}
-                    className="rounded-xl bg-slate-50/70 border border-slate-200 px-3 py-2 text-sm text-slate-800 focus:bg-white focus:outline-none focus:border-teal-500"
+                    className="rounded-xl bg-slate-50/70 border border-slate-200 px-3 py-2 text-sm"
                   />
                   <input
                     required
                     placeholder="Role (e.g. AI Engineering Intern)"
                     value={role}
                     onChange={(e) => setRole(e.target.value)}
-                    className="rounded-xl bg-slate-50/70 border border-slate-200 px-3 py-2 text-sm text-slate-800 focus:bg-white focus:outline-none focus:border-teal-500"
+                    className="rounded-xl bg-slate-50/70 border border-slate-200 px-3 py-2 text-sm"
                   />
                   <input
                     placeholder="HR Email or Apply Link"
                     value={applyTarget}
                     onChange={(e) => setApplyTarget(e.target.value)}
-                    className="rounded-xl bg-slate-50/70 border border-slate-200 px-3 py-2 text-sm text-slate-800 focus:bg-white focus:outline-none focus:border-teal-500"
+                    className="rounded-xl bg-slate-50/70 border border-slate-200 px-3 py-2 text-sm"
                   />
                 </div>
                 <textarea
@@ -683,7 +787,7 @@ export default function App() {
                   placeholder="Paste the job description here..."
                   value={rawJd}
                   onChange={(e) => setRawJd(e.target.value)}
-                  className="w-full rounded-xl bg-slate-50/70 border border-slate-200 p-3 text-sm text-slate-800 focus:bg-white focus:outline-none focus:border-teal-500"
+                  className="w-full rounded-xl bg-slate-50/70 border border-slate-200 p-3 text-sm"
                 />
                 <button
                   type="submit"
@@ -700,11 +804,11 @@ export default function App() {
               <div className="text-center py-16 bg-white/70 border border-dashed border-slate-300 rounded-2xl">
                 <Briefcase className="h-8 w-8 text-slate-400 mx-auto mb-3" />
                 <p className="text-sm text-slate-600 font-medium mb-1">
-                  No jobs added yet
+                  No {roleLevel === "all" ? "" : roleLevel} openings loaded yet
                 </p>
                 <p className="text-xs text-slate-500">
-                  Upload a placement <strong>Excel / CSV sheet</strong> (with HR emails or links),
-                  drop a <strong>JD PDF</strong>, or click <strong>+ Paste JD</strong>.
+                  Click <strong>Find Jobs for My Resume</strong> above to fetch live roles across
+                  LinkedIn, Carrerlift, Ashby, Greenhouse, Lever, Remotive & Arbeitnow!
                 </p>
               </div>
             ) : (
@@ -723,27 +827,33 @@ export default function App() {
                             <span className="text-xs font-semibold text-teal-700 uppercase tracking-wider">
                               {job.company}
                             </span>
-                            <h3 className="text-base font-semibold text-slate-800">
-                              {job.role}
-                            </h3>
+                            <h3 className="text-base font-semibold text-slate-800">{job.role}</h3>
                           </div>
                           <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600">
-                            {job.source_type}
+                            {isUrl ? "Portal Link" : job.apply_target ? "Email" : "No Link"}
                           </span>
                         </div>
 
                         {job.apply_target ? (
-                          <div className="flex items-center gap-1.5 text-xs text-slate-500 truncate mb-3">
-                            {isUrl ? (
-                              <ExternalLink className="h-3.5 w-3.5 text-teal-600 shrink-0" />
-                            ) : (
-                              <Mail className="h-3.5 w-3.5 text-teal-600 shrink-0" />
-                            )}
-                            <span className="truncate">{job.apply_target}</span>
-                          </div>
+                          isUrl ? (
+                            <a
+                              href={job.apply_target}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 hover:underline mb-3 max-w-full"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">{job.apply_target}</span>
+                            </a>
+                          ) : (
+                            <div className="flex items-center gap-1.5 text-xs text-teal-700 font-medium truncate mb-3">
+                              <Mail className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">{job.apply_target}</span>
+                            </div>
+                          )
                         ) : (
                           <p className="text-xs text-slate-400 mb-3">
-                            Target contact not specified in JD
+                            No direct apply link extracted — click Find Apply Link below
                           </p>
                         )}
 
@@ -761,40 +871,78 @@ export default function App() {
 
                       <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
                         {existingApp ? (
+                          <div className="w-full flex gap-2">
+                            <button
+                              onClick={() =>
+                                existingApp.status === "PENDING_APPROVAL"
+                                  ? openReviewModal(
+                                      existingApp.application_id,
+                                      job.company,
+                                      job.role,
+                                      job.apply_target
+                                    )
+                                  : setActiveTab("applications")
+                              }
+                              className="flex-1 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-xs font-medium text-slate-700 cursor-pointer"
+                            >
+                              {existingApp.status === "PENDING_APPROVAL"
+                                ? "Review Draft →"
+                                : existingApp.status === "APPROVED"
+                                ? "✓ Queued (Email)"
+                                : existingApp.status === "SENT"
+                                ? "✓ Email Sent"
+                                : existingApp.status === "PORTAL_READY"
+                                ? "✓ Pitch Ready"
+                                : `Status: ${existingApp.status}`}
+                            </button>
+                            {isUrl && (
+                              <button
+                                onClick={() =>
+                                  handleLaunchPortal(existingApp.application_id, job.apply_target)
+                                }
+                                className="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium flex items-center gap-1 cursor-pointer"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" /> Open & Auto-Fill
+                              </button>
+                            )}
+                          </div>
+                        ) : !job.apply_target ? (
                           <button
-                            onClick={() =>
-                              existingApp.status === "PENDING_APPROVAL"
-                                ? openReviewModal(
-                                    existingApp.application_id,
-                                    job.company,
-                                    job.role,
-                                    job.apply_target
-                                  )
-                                : setActiveTab("applications")
-                            }
-                            className="w-full py-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-xs font-medium text-slate-700 transition cursor-pointer"
+                            onClick={() => handleFindLink(job)}
+                            disabled={loadingId === `link-${job.job_id}`}
+                            className="w-full py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
                           >
-                            {existingApp.status === "PENDING_APPROVAL"
-                              ? "Review Draft →"
-                              : existingApp.status === "APPROVED"
-                              ? "✓ Queued to Apply"
-                              : `Status: ${existingApp.status}`}
+                            {loadingId === `link-${job.job_id}` ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Search className="h-3.5 w-3.5" />
+                            )}
+                            Find Apply Link
                           </button>
                         ) : (
                           <button
                             onClick={() => handleSingleJobAction(job)}
                             disabled={loadingId === job.job_id}
-                            className="w-full py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-xs font-medium text-white flex items-center justify-center gap-2 transition cursor-pointer"
+                            className={`w-full py-2 rounded-xl text-xs font-medium text-white flex items-center justify-center gap-2 cursor-pointer ${
+                              isUrl
+                                ? "bg-sky-600 hover:bg-sky-700"
+                                : "bg-teal-600 hover:bg-teal-700"
+                            }`}
                           >
                             {loadingId === job.job_id ? (
                               <>
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                                 Agent Working...
                               </>
+                            ) : isUrl ? (
+                              <>
+                                <ExternalLink className="h-3.5 w-3.5" />
+                                {autopilot ? "Prepare Pitch & Open Link" : "Draft Portal Pitch"}
+                              </>
                             ) : (
                               <>
-                                <Sparkles className="h-3.5 w-3.5" />
-                                {autopilot ? "Auto-Apply Now" : "Prepare Draft"}
+                                <Mail className="h-3.5 w-3.5" />
+                                {autopilot ? "Auto-Apply via Email" : "Prepare Email Draft"}
                               </>
                             )}
                           </button>
@@ -808,14 +956,12 @@ export default function App() {
           </div>
         )}
 
-        {/* ---------------- TAB 2: APPLICATIONS TRACKER ---------------- */}
         {activeTab === "applications" && (
           <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden shadow-2xs">
             {applications.length === 0 ? (
               <div className="text-center py-16">
                 <p className="text-sm text-slate-500">
-                  No applications yet. Upload a job sheet or click{" "}
-                  <strong className="text-slate-700">Auto-Apply Now</strong> in the Jobs tab.
+                  No applications yet. Click <strong>Find Jobs for My Resume</strong> in the Jobs tab.
                 </p>
               </div>
             ) : (
@@ -829,70 +975,97 @@ export default function App() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {applications.map((app) => (
-                    <tr key={app.application_id} className="hover:bg-slate-50/70">
-                      <td className="px-5 py-4">
-                        <div className="font-medium text-slate-800">{app.company}</div>
-                        <div className="text-xs text-slate-500">{app.role}</div>
-                      </td>
-                      <td className="px-5 py-4 text-xs text-slate-500">
-                        {app.apply_target || "—"}
-                      </td>
-                      <td className="px-5 py-4">
-                        <span
-                          className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-medium ${
-                            app.status === "APPROVED"
-                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                              : app.status === "REJECTED"
-                              ? "bg-rose-50 text-rose-700 border border-rose-200"
-                              : "bg-amber-50 text-amber-700 border border-amber-200"
-                          }`}
-                        >
-                          {app.status === "APPROVED" && <CheckCircle2 className="h-3 w-3" />}
-                          {app.status === "REJECTED" && <XCircle className="h-3 w-3" />}
-                          {app.status === "PENDING_APPROVAL" && <Clock className="h-3 w-3" />}
-                          {app.status === "APPROVED"
-                            ? "QUEUED"
-                            : app.status === "PENDING_APPROVAL"
-                            ? "NEEDS REVIEW"
-                            : app.status}
-                        </span>
-                      </td>
-                      <td className="px-5 py-4 text-right">
-                        {app.status === "PENDING_APPROVAL" ? (
-                          <button
-                            onClick={() =>
-                              openReviewModal(
-                                app.application_id,
-                                app.company,
-                                app.role,
-                                app.apply_target
-                              )
-                            }
-                            className="px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium cursor-pointer"
+                  {applications.map((app) => {
+                    const isUrl = app.apply_target?.startsWith("http");
+                    return (
+                      <tr key={app.application_id} className="hover:bg-slate-50/70">
+                        <td className="px-5 py-4">
+                          <div className="font-medium text-slate-800">{app.company}</div>
+                          <div className="text-xs text-slate-500">{app.role}</div>
+                        </td>
+                        <td className="px-5 py-4 text-xs text-slate-500 max-w-xs truncate">
+                          {app.apply_target ? (
+                            isUrl ? (
+                              <a
+                                href={app.apply_target}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-sky-700 hover:underline"
+                              >
+                                <ExternalLink className="h-3 w-3 shrink-0" />
+                                <span className="truncate">{app.apply_target}</span>
+                              </a>
+                            ) : (
+                              app.apply_target
+                            )
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td className="px-5 py-4">
+                          <span
+                            className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-medium ${
+                              app.status === "SENT" || app.status === "APPROVED"
+                                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                : app.status === "PORTAL_READY"
+                                ? "bg-sky-50 text-sky-700 border border-sky-200"
+                                : app.status === "REJECTED" || app.status === "FAILED"
+                                ? "bg-rose-50 text-rose-700 border border-rose-200"
+                                : "bg-amber-50 text-amber-700 border border-amber-200"
+                            }`}
                           >
-                            Review & Send
-                          </button>
-                        ) : (
-                          <span className="text-xs text-slate-400">Done</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                            {app.status === "APPROVED"
+                              ? "QUEUED (EMAIL)"
+                              : app.status === "PENDING_APPROVAL"
+                              ? "NEEDS REVIEW"
+                              : app.status}
+                          </span>
+                        </td>
+                        <td className="px-5 py-4 text-right">
+                          {app.status === "PENDING_APPROVAL" ? (
+                            <button
+                              onClick={() =>
+                                openReviewModal(
+                                  app.application_id,
+                                  app.company,
+                                  app.role,
+                                  app.apply_target
+                                )
+                              }
+                              className="px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium cursor-pointer"
+                            >
+                              Review & Send
+                            </button>
+                          ) : isUrl ? (
+                            <button
+                              onClick={() =>
+                                handleLaunchPortal(app.application_id, app.apply_target)
+                              }
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium cursor-pointer"
+                            >
+                              Open & Auto-Fill ↗
+                            </button>
+                          ) : (
+                            <span className="text-xs text-slate-400">Done</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             )}
           </div>
         )}
 
-        {/* ---------------- TAB 3: MY RESUME (CLEAN USER VIEW) ---------------- */}
         {activeTab === "resume" && (
           <div className="max-w-xl mx-auto bg-white border border-slate-200/80 rounded-2xl p-8 space-y-5 shadow-2xs">
             <div>
               <h2 className="text-lg font-semibold text-slate-800">Your Resume Profile</h2>
               <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                Upload your resume PDF once. Whenever you add jobs or upload a company sheet,
-                the agent uses only your verified skills and projects to tailor each application.
+                Upload your resume PDF once. Whenever you search live jobs or upload a company
+                sheet, the agent uses only your verified skills and projects to match and tailor
+                each application.
               </p>
             </div>
 
@@ -924,7 +1097,7 @@ export default function App() {
                   <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
                   <div>
                     <div className="text-xs font-semibold text-emerald-800">
-                      Resume Active & Ready for Auto-Apply
+                      Resume Active & Ready for Discovery & Auto-Apply
                     </div>
                     {resumeFileName && (
                       <div className="text-[11px] text-emerald-700">{resumeFileName}</div>
@@ -943,23 +1116,20 @@ export default function App() {
         )}
       </main>
 
-      {/* ---------------- CLEAN EMAIL REVIEW MODAL (WHEN REVIEW MODE IS ON) ---------------- */}
       {reviewItem && (
         <div className="fixed inset-0 bg-slate-900/30 backdrop-blur-xs z-50 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-xl">
             <div className="p-6 border-b border-slate-100 flex items-center justify-between">
               <div>
-                <h3 className="font-semibold text-lg text-slate-800">
-                  Review Outreach Draft
-                </h3>
+                <h3 className="font-semibold text-lg text-slate-800">Review Outreach Draft</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {reviewItem.company} — {reviewItem.role}
-                  {reviewItem.apply_target ? ` • To: ${reviewItem.apply_target}` : ""}
+                  {reviewItem.apply_target ? ` • Target: ${reviewItem.apply_target}` : ""}
                 </p>
               </div>
               <button
                 onClick={() => setReviewItem(null)}
-                className="text-xs font-medium text-slate-600 hover:text-slate-900 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 cursor-pointer"
+                className="text-xs font-medium text-slate-600 px-3 py-1.5 rounded-lg bg-slate-100 cursor-pointer"
               >
                 Close
               </button>
@@ -967,62 +1137,45 @@ export default function App() {
 
             <div className="p-6 space-y-4">
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                  Subject
-                </label>
+                <label className="block text-xs font-medium text-slate-600 mb-1.5">Subject</label>
                 <input
                   value={editSubject}
                   onChange={(e) => setEditSubject(e.target.value)}
-                  className="w-full rounded-xl bg-slate-50/70 border border-slate-200 px-3 py-2 text-sm text-slate-800 focus:bg-white focus:outline-none focus:border-teal-500"
+                  className="w-full rounded-xl bg-slate-50/70 border border-slate-200 px-3 py-2 text-sm"
                 />
               </div>
-
               <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                  Message
+                  Tailored Pitch / Cover Note
                 </label>
                 <textarea
                   rows={10}
                   value={editBody}
                   onChange={(e) => setEditBody(e.target.value)}
-                  className="w-full rounded-xl bg-slate-50/70 border border-slate-200 p-3 text-sm text-slate-800 leading-relaxed focus:bg-white focus:outline-none focus:border-teal-500"
+                  className="w-full rounded-xl bg-slate-50/70 border border-slate-200 p-3 text-sm leading-relaxed"
                 />
               </div>
-
-              {reviewItem.draft?.match_score !== undefined && (
-                <div className="text-xs text-slate-500 flex items-center justify-between pt-1">
-                  <span>
-                    Resume Relevance Match:{" "}
-                    <strong className="text-teal-700">
-                      {reviewItem.draft.match_score}%
-                    </strong>
-                  </span>
-                  <span className="text-emerald-700">
-                    ✓ Only verified resume claims included
-                  </span>
-                </div>
-              )}
             </div>
 
             <div className="p-6 border-t border-slate-100 flex items-center justify-end gap-3 bg-slate-50/70">
               <button
                 onClick={() => handleDecision(false)}
                 disabled={loadingId === "decision"}
-                className="px-4 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                className="px-4 py-2.5 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
               >
                 <XCircle className="h-4 w-4" /> Skip
               </button>
               <button
                 onClick={() => handleDecision(true)}
                 disabled={loadingId === "decision"}
-                className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold flex items-center gap-2 shadow-xs cursor-pointer"
+                className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer"
               >
                 {loadingId === "decision" ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
                   <Send className="h-4 w-4" />
                 )}
-                Approve & Queue
+                Approve & Proceed
               </button>
             </div>
           </div>
