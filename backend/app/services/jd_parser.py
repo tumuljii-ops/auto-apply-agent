@@ -9,6 +9,10 @@ from app.core.config import settings
 # 1. Async Redis Client
 redis_client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
 
+from dotenv import load_dotenv
+
+load_dotenv()
+
 # 2. Gemini Client
 genai_client = genai.Client(
     http_options=types.HttpOptions(

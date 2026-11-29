@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.crag import crag_graph
+from agents.crag import crag_graph
 from app.db.models import Application, Job, ResumeChunk, User
 from app.db.session import get_db
 from app.routers.auth import get_current_user

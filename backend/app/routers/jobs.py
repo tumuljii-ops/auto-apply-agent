@@ -9,6 +9,8 @@ from app.schemas.job import NormalizedJob, RawTextJobRequest
 from app.services.ingestion import ExcelJobAdapter, RawTextJobAdapter
 from app.services.jd_parser import parse_jd_with_cache
 
+from app.services.resume_service import extract_text_from_pdf
+
 router = APIRouter(prefix="/jobs", tags=["Jobs Ingestion"])
 
 
@@ -72,14 +74,69 @@ async def ingest_excel_or_csv(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Excel (.xlsx) ya CSV sheet se bulk jobs ingest karta hai."""
-    if not file.filename or not file.filename.lower().endswith((".xlsx", ".xls", ".csv")):
+    """PDF, Excel (.xlsx/.xls), ya CSV file se jobs ingest karta hai."""
+    if not file.filename:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Only .xlsx, .xls, or .csv files are supported.",
+            detail="Missing filename.",
+        )
+
+    lower_name = file.filename.lower()
+    if not lower_name.endswith((".pdf", ".xlsx", ".xls", ".csv")):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only .pdf, .xlsx, .xls, or .csv files are supported.",
         )
 
     file_bytes = await file.read()
+
+    # 1. Handle Single JD PDF
+    if lower_name.endswith(".pdf"):
+        raw_text = extract_text_from_pdf(file_bytes)
+        if not raw_text.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Could not extract text from PDF. Make sure it is not a scanned image.",
+            )
+
+        clean_title = (
+            file.filename.rsplit(".", 1)[0]
+            .replace("_", " ")
+            .replace("-", " ")
+            .strip()
+        )
+        adapter = RawTextJobAdapter()
+        normalized_jobs = adapter.parse(
+            {
+                "company": clean_title or "PDF Job",
+                "role": "Software / AI Role",
+                "apply_target": None,
+                "raw_jd": raw_text,
+            }
+        )
+        res = await _process_and_store_job(normalized_jobs[0], db)
+
+        # Enrich company/role if Gemini extracted them in parsed_jd_json
+        parsed = res.get("parsed_jd") or {}
+        extracted_company = parsed.get("company")
+        extracted_role = parsed.get("role") or parsed.get("job_title")
+        if extracted_company or extracted_role:
+            job_obj = await db.get(Job, res["job_id"])
+            if job_obj:
+                if extracted_company and extracted_company.lower() != "unknown":
+                    job_obj.company = extracted_company
+                    res["company"] = extracted_company
+                if extracted_role and extracted_role.lower() != "unknown":
+                    job_obj.role = extracted_role
+                    res["role"] = extracted_role
+                await db.commit()
+
+        return {
+            "total_processed": 1,
+            "jobs": [res],
+        }
+
+    # 2. Handle Bulk Excel / CSV Sheets
     adapter = ExcelJobAdapter(file.filename)
     normalized_jobs = adapter.parse(file_bytes)
 
