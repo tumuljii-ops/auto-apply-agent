@@ -1,25 +1,27 @@
+import json
+import os
 import uuid
+import redis
 from fastapi import APIRouter, Depends, HTTPException
 from langgraph.types import Command
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-import json
-import os
-import redis
-
 from app.agents.crag import crag_graph
+from app.db.models import Application, Job, ResumeChunk, User
 from app.db.session import get_db
-from app.db.models import Application, Job, ResumeChunk
+from app.routers.auth import get_current_user
 
 router = APIRouter(prefix="/applications", tags=["Applications"])
-redis_client = redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379/0"), decode_responses=True)
+redis_client = redis.from_url(
+    os.getenv("REDIS_URL", "redis://localhost:6379/0"), decode_responses=True
+)
 
 
 class StartApplicationRequest(BaseModel):
-    user_id: uuid.UUID
     job_id: uuid.UUID
+    user_id: uuid.UUID | None = None
 
 
 class DecisionRequest(BaseModel):
@@ -28,15 +30,41 @@ class DecisionRequest(BaseModel):
     edited_body: str | None = None
 
 
+@router.get("/")
+async def list_applications(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = (
+        select(Application, Job)
+        .join(Job, Application.job_id == Job.id)
+        .where(Application.user_id == current_user.id)
+    )
+    rows = (await db.execute(stmt)).all()
+    return [
+        {
+            "application_id": str(app.id),
+            "job_id": str(app.job_id),
+            "company": job.company,
+            "role": job.role,
+            "apply_target": job.apply_target,
+            "status": app.status,
+        }
+        for app, job in rows
+    ]
+
+
 @router.post("/start")
 async def start_application(
     req: StartApplicationRequest,
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    # 1. Stop duplicate applications for the same user + job
+    effective_user_id = req.user_id or current_user.id
+
     existing = await db.execute(
         select(Application).where(
-            Application.user_id == req.user_id,
+            Application.user_id == effective_user_id,
             Application.job_id == req.job_id,
         )
     )
@@ -46,25 +74,22 @@ async def start_application(
             detail="You already started an application for this job.",
         )
 
-    # 2. Fetch the job from Postgres
     job = await db.get(Job, req.job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
 
-    # 3. Fetch the user's resume chunks from Postgres
     chunks_result = await db.execute(
-        select(ResumeChunk.content).where(ResumeChunk.user_id == req.user_id)
+        select(ResumeChunk.chunk_text).where(ResumeChunk.user_id == effective_user_id)
     )
     raw_chunks = [row[0] for row in chunks_result.all()]
     if not raw_chunks:
         raise HTTPException(
             status_code=400,
-            detail="No resume chunks found for this user. Upload a resume first.",
+            detail="No resume chunks found. Upload your PDF resume first.",
         )
 
-    # 4. Create a new Application row so we get a unique ID
     app_row = Application(
-        user_id=req.user_id,
+        user_id=effective_user_id,
         job_id=req.job_id,
         status="PENDING_APPROVAL",
     )
@@ -72,13 +97,12 @@ async def start_application(
     await db.commit()
     await db.refresh(app_row)
 
-    # 5. Run the AI graph -> it will PAUSE at human_approval
-    required_skills = (job.parsed_requirements or {}).get("required_skills", [])
+    required_skills = (job.parsed_jd_json or {}).get("required_skills", [])
     config = {"configurable": {"thread_id": f"app-{app_row.id}"}}
 
     paused = crag_graph.invoke(
         {
-            "job_title": job.title,
+            "job_title": job.role,
             "company": job.company,
             "required_skills": required_skills,
             "raw_chunks": raw_chunks,
@@ -107,11 +131,11 @@ async def start_application(
 async def decide_application(
     application_id: uuid.UUID,
     req: DecisionRequest,
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    # 1. Make sure the application exists
     app_row = await db.get(Application, application_id)
-    if not app_row:
+    if not app_row or app_row.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Application not found.")
 
     if app_row.status != "PENDING_APPROVAL":
@@ -120,7 +144,6 @@ async def decide_application(
             detail=f"Application is already {app_row.status}.",
         )
 
-    # 2. Wake up the paused graph with the user's decision
     config = {"configurable": {"thread_id": f"app-{app_row.id}"}}
     resumed = crag_graph.invoke(
         Command(
@@ -133,18 +156,19 @@ async def decide_application(
         config=config,
     )
 
-    # 3. Save final status in Postgres
     app_row.status = resumed["approval_status"]
     await db.commit()
-    
+
     if app_row.status == "APPROVED":
         redis_client.lpush(
-        "approved_applications_queue",
-        json.dumps({
-            "application_id": str(app_row.id),
-            "subject": resumed["email_subject"],
-            "body": resumed["email_body"],
-        }),
+            "approved_applications_queue",
+            json.dumps(
+                {
+                    "application_id": str(app_row.id),
+                    "subject": resumed["email_subject"],
+                    "body": resumed["email_body"],
+                }
+            ),
         )
 
     return {
