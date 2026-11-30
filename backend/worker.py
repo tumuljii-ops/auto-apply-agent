@@ -1,3 +1,4 @@
+from pathlib import Path
 import asyncio
 import json
 import logging
@@ -19,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.db.models import Application, Job
 
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 load_dotenv()
 
 # ---------------------------------------------------------------------------
@@ -123,7 +125,8 @@ def recover_in_flight_jobs() -> int:
 
 
 def send_email_smtp(to_email: str, subject: str, body: str, user_id: str | None = None) -> None:
-    github_url = os.getenv("GITHUB_URL", "https://github.com/tumuljii").strip()
+    from pathlib import Path
+    github_url = os.getenv("GITHUB_URL", "https://github.com/tumuljii-ops").strip()
     clean_body = body.strip()
     if github_url and "github.com" not in clean_body.lower():
         clean_body = f"{clean_body}\n\nGitHub: {github_url}"
@@ -143,23 +146,25 @@ def send_email_smtp(to_email: str, subject: str, body: str, user_id: str | None 
     msg["Subject"] = subject.strip()
     msg.set_content(clean_body)
 
+    base_dir = Path(__file__).resolve().parent / "uploads"
     candidates = []
     if user_id:
-        candidates.append(os.path.join("uploads", f"resume_{user_id}.pdf"))
-    candidates.append(os.path.join("uploads", "latest_resume.pdf"))
+        candidates.append(base_dir / f"resume_{user_id}.pdf")
+    candidates.append(base_dir / "latest_resume.pdf")
 
-    attached_file = next((p for p in candidates if os.path.exists(p)), None)
+    attached_file = next((p for p in candidates if p.exists()), None)
     if attached_file:
-        with open(attached_file, "rb") as pdf_f:
-            msg.add_attachment(
-                pdf_f.read(),
-                maintype="application",
-                subtype="pdf",
-                filename="Resume.pdf",
-            )
-        log.info("Attached latest resume PDF (%s) for %s", attached_file, to_email)
+        msg.add_attachment(
+            attached_file.read_bytes(),
+            maintype="application",
+            subtype="pdf",
+            filename="Resume.pdf",
+        )
+        log.info("ATTACHED PDF: %s -> %s", attached_file.name, to_email)
     else:
-        log.warning("No resume PDF found in backend/uploads/ ? upload resume in UI first!")
+        raise FileNotFoundError(
+            f"Resume PDF missing in {base_dir}! Upload your resume in 'My Resume' first."
+        )
 
     with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT) as server:
         server.ehlo()

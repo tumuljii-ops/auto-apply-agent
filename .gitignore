@@ -9,3 +9,10 @@ __pycache__/
 # OS & Editor files
 .DS_Store
 .vscode/
+
+node_modules/
+uploads/
+browser_profiles_pool/
+*.db
+*.sqlite3
+browser_profile/

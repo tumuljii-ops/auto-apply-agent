@@ -4,7 +4,7 @@ import os
 import re
 import uuid
 import redis
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from langgraph.types import Command
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -21,7 +21,11 @@ from app.services.portal_applier import (
 
 router = APIRouter(prefix="/applications", tags=["Applications"])
 redis_client = redis.from_url(
-    os.getenv("REDIS_URL", "redis://localhost:6379/0"), decode_responses=True
+    os.getenv("REDIS_URL", "redis://localhost:6379/0"),
+    decode_responses=True,
+    socket_keepalive=True,
+    retry_on_timeout=True,
+    health_check_interval=15,
 )
 
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
@@ -36,6 +40,14 @@ def classify_target(target: str | None) -> str:
     if val.startswith(("http://", "https://")):
         return "portal"
     return "missing"
+
+
+def _is_local_request(request: Request) -> bool:
+    forwarded = request.headers.get("x-forwarded-for", "").strip()
+    if forwarded:
+        return False
+    client_host = request.client.host if request.client else ""
+    return client_host in {"127.0.0.1", "::1", "localhost"}
 
 
 class StartApplicationRequest(BaseModel):
@@ -257,10 +269,11 @@ async def decide_application(
 @router.post("/{application_id}/launch-portal")
 async def launch_portal_assistant(
     application_id: uuid.UUID,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Launches Playwright browser auto-fill for portal links and pauses before Submit."""
+    """Launches Playwright browser auto-fill for local sessions, or hands off directly to remote browsers."""
     app_row = await db.get(Application, application_id)
     if not app_row or app_row.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Application not found.")
@@ -284,9 +297,17 @@ async def launch_portal_assistant(
         f"My background in {', '.join((job.parsed_jd_json or {}).get('required_skills', [])[:4]) or 'Software & AI Engineering'} "
         "closely aligns with this role."
     )
-    result = await launch_playwright_autofill(job.apply_target, profile, cover_note)
+    result = await launch_playwright_autofill(
+        job.apply_target,
+        profile,
+        cover_note,
+        user_id=str(current_user.id),
+        is_local_client=_is_local_request(request),
+    )
     return {
         "apply_target": job.apply_target,
         "profile": profile.model_dump(),
         **result,
     }
+    
+    

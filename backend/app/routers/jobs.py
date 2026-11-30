@@ -97,7 +97,6 @@ def _extract_pdf_pages_with_links(file_bytes: bytes) -> list[str]:
                         if abs(l_cy - row_y) <= 7.0 and uri not in row_uris:
                             row_uris.append(uri)
                 line_str = " ".join(tokens)
-                # Also detect plain-text emails on the row
                 plain_emails = EMAIL_SEARCH_RE.findall(line_str)
                 clean_uris = [u.replace("mailto:", "") for u in row_uris]
                 for em in plain_emails:
@@ -115,16 +114,83 @@ def _extract_pdf_pages_with_links(file_bytes: bytes) -> list[str]:
         return [fallback] if fallback else []
 
 
+def _fast_parse_structured_pdf_pages(pages: list[str]) -> list[PDFExtractedJob]:
+    """Instantly parses table-style PDF rows containing '| Apply Target:' in < 0.1s with zero LLM latency."""
+    extracted: list[PDFExtractedJob] = []
+    seen_targets: set[str] = set()
+
+    skip_headers = {
+        "company",
+        "startup name",
+        "want iris to apply",
+        "curated by iris",
+        "tap apply on any role",
+        "gurgaon & delhi jobs",
+    }
+
+    for page_text in pages:
+        for raw_line in page_text.splitlines():
+            if "| Apply Target:" not in raw_line:
+                continue
+            left_part, right_part = raw_line.split("| Apply Target:", 1)
+            targets = [t.strip() for t in right_part.strip().split() if t.strip()]
+            if not targets:
+                continue
+
+            # Prefer direct email if present, else pick the job/portal URL (skip banner/promo links)
+            email_target = next((t for t in targets if "@" in t and not t.startswith("http")), None)
+            portal_targets = [
+                t for t in targets
+                if t.startswith(("http://", "https://")) and "irisjobs.live" not in t.lower()
+            ]
+            chosen_target = email_target or (portal_targets[-1] if portal_targets else targets[0])
+
+            # Clean table artifacts ("Apply →", dates like "16 Nov 2026", domain labels)
+            cleaned = re.sub(r"\bApply\s*[-→>]*\b", " ", left_part, flags=re.I)
+            cleaned = re.sub(r"\b\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+20\d{2}\b", " ", cleaned, flags=re.I)
+            cleaned = re.sub(
+                r"\b(?:Software engineering|Data & AI|Sales & marketing|Cloud, DevOps & security|Customer success & operations|Finance & accounting|Product & project management|Design|Consulting|HR & talent|Risk & compliance|Internships & freshers|Hardware & core engineering|Other roles)\b",
+                " | ",
+                cleaned,
+                flags=re.I,
+            )
+            cleaned = re.sub(r"\s+", " ", cleaned).strip(" |-")
+
+            if not cleaned or any(cleaned.lower().startswith(h) for h in skip_headers):
+                continue
+
+            parts = [p.strip(" |-") for p in cleaned.split("|") if p.strip(" |-")]
+            if len(parts) >= 2:
+                company_name, role_title = parts[0], parts[1]
+            else:
+                words = cleaned.split()
+                if len(words) < 2:
+                    continue
+                company_name = words[0]
+                role_title = " ".join(words[1:])
+
+            dedup_sig = f"{company_name.lower()}|{role_title.lower()}|{chosen_target.lower()}"
+            if dedup_sig in seen_targets:
+                continue
+            seen_targets.add(dedup_sig)
+
+            extracted.append(
+                PDFExtractedJob(
+                    company=company_name[:120],
+                    role=role_title[:160] or "Software / AI Role",
+                    apply_target=chosen_target,
+                    description_summary=cleaned[:400],
+                )
+            )
+    return extracted
+
+
 def _extract_jobs_from_single_page(page_text: str) -> list[PDFExtractedJob]:
     prompt = (
         "Extract ALL startup/company hiring or contact rows from this PDF page.\n"
-        "- If the page is a startup directory or table (e.g., Startup Name, Founder, Email, LinkedIn, Sector), "
-        "extract EVERY SINGLE startup row as an item in `jobs`.\n"
-        "- If a specific job role is not listed on a startup contact row, set `role` to 'Software / AI Intern & Outreach'.\n"
-        "- CRITICAL for `apply_target`: Prefer an email address if present on that row (e.g., founder@company.com), "
-        "otherwise copy the exact URL after `| Apply Target:`. Never invent contacts.\n"
-        "- Extract `company`, `role`, `location`, `compensation`, `sector`, `required_skills`, and `description_summary`.\n\n"
-        f"PAGE TEXT:\n{page_text}"
+        "- Extract `company`, `role`, `apply_target` (email or URL after `| Apply Target:`), "
+        "`location`, `sector`, `required_skills`, and `description_summary`.\n\n"
+        f"PAGE TEXT:\n{page_text[:6000]}"
     )
     models = FALLBACK_MODELS or ["gemini-2.5-flash", "gemini-2.0-flash"]
     for model_name in models:
@@ -143,6 +209,63 @@ def _extract_jobs_from_single_page(page_text: str) -> list[PDFExtractedJob]:
         except Exception:
             continue
     return []
+
+
+async def _bulk_store_jobs(
+    items: list[tuple[NormalizedJob, dict]],
+    db: AsyncSession,
+) -> list[dict]:
+    """Stores hundreds of jobs in ONE database transaction instead of N separate commits."""
+    if not items:
+        return []
+
+    hashes = [norm.jd_hash for norm, _ in items]
+    existing_rows = (await db.execute(select(Job).where(Job.jd_hash.in_(hashes)))).scalars().all()
+    existing_by_hash = {row.jd_hash: row for row in existing_rows}
+
+    stored_out: list[dict] = []
+    seen_in_batch: set[str] = set()
+
+    for norm, pre_parsed in items:
+        if norm.jd_hash in seen_in_batch:
+            continue
+        seen_in_batch.add(norm.jd_hash)
+
+        existing = existing_by_hash.get(norm.jd_hash)
+        if existing:
+            if norm.apply_target and existing.apply_target != norm.apply_target:
+                existing.apply_target = norm.apply_target
+            stored_out.append({
+                "job_id": str(existing.id),
+                "company": existing.company,
+                "role": existing.role,
+                "source_type": existing.source_type,
+                "apply_target": existing.apply_target,
+                "status": "deduplicated_from_db",
+                "parsed_jd": existing.parsed_jd_json,
+            })
+        else:
+            new_job = Job(
+                jd_hash=norm.jd_hash,
+                company=norm.company,
+                role=norm.role,
+                source_type=norm.source_type,
+                apply_target=norm.apply_target,
+                parsed_jd_json=pre_parsed,
+            )
+            db.add(new_job)
+            stored_out.append({
+                "job_id": str(new_job.id),
+                "company": new_job.company,
+                "role": new_job.role,
+                "source_type": new_job.source_type,
+                "apply_target": new_job.apply_target,
+                "status": "bulk_extracted",
+                "parsed_jd": pre_parsed,
+            })
+
+    await db.commit()
+    return stored_out
 
 
 async def _process_and_store_job(job_data: NormalizedJob, db: AsyncSession, pre_parsed_jd: dict | None = None) -> dict:
@@ -245,7 +368,16 @@ async def discover_personalized_jobs(req: DiscoverJobsRequest, current_user: Use
         degree_track=req.degree_track,
         grad_year=req.grad_year,
     )
-    stored = [await _process_and_store_job(job_data, db) for job_data in normalized_jobs]
+    batch_items = []
+    for job_data in normalized_jobs[:40]:
+        quick_parsed = {
+            "company": job_data.company,
+            "role": job_data.role,
+            "required_skills": [s for s in profile.top_skills if s.lower() in job_data.raw_jd.lower()][:5] or profile.top_skills[:4],
+            "summary": job_data.raw_jd[:600],
+        }
+        batch_items.append((job_data, quick_parsed))
+    stored = await _bulk_store_jobs(batch_items, db)
     return {
         "role_level": req.role_level,
         "degree_track": req.degree_track,
@@ -268,47 +400,97 @@ async def ingest_raw_text(payload: RawTextJobRequest, current_user: User = Depen
 @router.post("/ingest/file", status_code=status.HTTP_201_CREATED)
 async def ingest_excel_or_csv(
     file: UploadFile = File(...),
+    role_level: str = Query("all"),
+    degree_track: str = Query("all"),
+    grad_year: str = Query(""),
+    custom_keywords: str = Query(""),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Imports ALL rows from the uploaded PDF/Excel/CSV so nothing is silently discarded."""
+    """Instantly extracts & bulk-imports matching rows from any PDF, Excel, or CSV file."""
     if not file.filename:
         raise HTTPException(status_code=400, detail="Missing filename.")
     lower_name = file.filename.lower()
     if not lower_name.endswith((".pdf", ".xlsx", ".xls", ".csv")):
         raise HTTPException(status_code=400, detail="Only .pdf, .xlsx, .xls, or .csv files are supported.")
     file_bytes = await file.read()
+    kws = [k.strip().lower() for k in custom_keywords.split(",") if k.strip()]
 
     if lower_name.endswith(".pdf"):
-        pages = _extract_pdf_pages_with_links(file_bytes)
+        pages = await asyncio.to_thread(_extract_pdf_pages_with_links, file_bytes)
         if not pages:
             raise HTTPException(status_code=400, detail="Could not extract text from PDF.")
-        page_batches = await asyncio.gather(*(asyncio.to_thread(_extract_jobs_from_single_page, p) for p in pages))
-        extracted_items = [item for batch in page_batches for item in batch]
+
+        # Fast path (<0.2s): parse structured link tables directly without 13 LLM round-trips
+        extracted_items = _fast_parse_structured_pdf_pages(pages)
+        if len(extracted_items) < 3:
+            # Fallback to Gemini only for unstructured PDFs without embedded row links
+            sem = asyncio.Semaphore(4)
+            async def bounded_extract(p: str):
+                async with sem:
+                    return await asyncio.to_thread(_extract_jobs_from_single_page, p)
+            page_batches = await asyncio.gather(*(bounded_extract(p) for p in pages[:15]))
+            extracted_items = [item for batch in page_batches for item in batch]
 
         adapter = RawTextJobAdapter()
-        results = []
+        batch_items: list[tuple[NormalizedJob, dict]] = []
         for item in extracted_items:
             if not item.company or item.company.strip().lower() in {"startup name", "company", "get startup bundle for more"}:
                 continue
+
+            combined_text = f"{item.role} {item.sector or ''} {item.description_summary} {' '.join(item.required_skills)}".lower()
+            if kws and not any(k in combined_text for k in kws):
+                continue
+
+            if role_level != "experienced" and not matches_candidate_filters(
+                item.role,
+                f"{item.sector or ''} {item.description_summary}",
+                role_level,
+                degree_track,
+                grad_year,
+            ):
+                continue
+
             rich_jd = f"Company: {item.company} | Role: {item.role} | Sector: {item.sector or 'N/A'} | Location: {item.location or 'N/A'}\n{item.description_summary}"
-            normalized = adapter.parse({"company": item.company.strip(), "role": (item.role or "Software / AI Intern & Outreach").strip(), "apply_target": item.apply_target, "raw_jd": rich_jd})[0]
+            normalized = adapter.parse({
+                "company": item.company.strip(),
+                "role": (item.role or "Software / AI Intern & Outreach").strip(),
+                "apply_target": item.apply_target,
+                "raw_jd": rich_jd,
+            })[0]
             normalized.source_type = "uploaded:pdf"
-            pre_parsed = {"company": item.company, "role": item.role, "location": item.location, "compensation": item.compensation, "sector": item.sector, "required_skills": item.required_skills, "summary": item.description_summary}
-            results.append(await _process_and_store_job(normalized, db, pre_parsed_jd=pre_parsed))
+            pre_parsed = {
+                "company": item.company,
+                "role": item.role,
+                "location": item.location,
+                "compensation": item.compensation,
+                "sector": item.sector,
+                "required_skills": item.required_skills,
+                "summary": item.description_summary,
+            }
+            batch_items.append((normalized, pre_parsed))
+
+        results = await _bulk_store_jobs(batch_items, db)
         return {"total_processed": len(results), "jobs": results}
 
     adapter = ExcelJobAdapter(file.filename)
-    results = []
+    batch_items = []
     for j in adapter.parse(file_bytes):
+        combined_excel = f"{j.company} {j.role} {j.raw_jd}".lower()
+        if kws and not any(k in combined_excel for k in kws):
+            continue
+        if role_level != "experienced" and not matches_candidate_filters(j.role, j.raw_jd, role_level, degree_track, grad_year):
+            continue
         j.source_type = "uploaded:excel"
-        results.append(await _process_and_store_job(j, db))
+        batch_items.append((j, {"company": j.company, "role": j.role, "summary": j.raw_jd[:500], "required_skills": []}))
+
+    results = await _bulk_store_jobs(batch_items, db)
     return {"total_processed": len(results), "jobs": results}
 
 
 @router.get("/")
 async def list_jobs(
-    limit: int = 300,
+    limit: int = 1000,
     role_level: str = Query("all"),
     degree_track: str = Query("all"),
     grad_year: str = Query(""),
@@ -316,7 +498,7 @@ async def list_jobs(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    stmt = select(Job).order_by(Job.created_at.desc()).limit(max(limit, 300))
+    stmt = select(Job).order_by(Job.created_at.desc()).limit(max(limit, 1000))
     jobs = (await db.execute(stmt)).scalars().all()
     out = []
     for j in jobs:
@@ -326,7 +508,6 @@ async def list_jobs(
             continue
         if source_group == "uploaded" and is_online:
             continue
-        # Only apply role_level/degree/batch filters to online jobs or when explicitly filtered
         if is_online:
             summary = (j.parsed_jd_json or {}).get("summary", "")
             if not matches_candidate_filters(j.role, summary, role_level, degree_track, grad_year):

@@ -6,14 +6,17 @@ import {
   ExternalLink,
   FileSpreadsheet,
   FileText,
+  Filter,
   Globe,
   Loader2,
   LogOut,
   Mail,
+  Play,
   Plus,
   Search,
   Send,
   Sparkles,
+  Square,
   Trash2,
   Upload,
   XCircle,
@@ -21,7 +24,100 @@ import {
 } from "lucide-react";
 
 const API_BASE = "http://localhost:8000";
-const GITHUB_URL = "https://github.com/tumuljii";
+const GITHUB_URL = "https://github.com/tumuljii-ops";
+
+const ROLE_SYNONYMS = {
+  internship: [
+    "intern",
+    "internship",
+    "trainee",
+    "apprentice",
+    "summer",
+    "winter",
+    "co-op",
+    "coop",
+    "stipend",
+    "student",
+  ],
+  fresher: [
+    "fresher",
+    "entry",
+    "junior",
+    "jr",
+    "graduate",
+    "new grad",
+    "sde 1",
+    "sde-1",
+    "sde i",
+    "engineer i",
+    "level 1",
+    "associate",
+    "get",
+    "0-1",
+    "0-2",
+  ],
+  experienced: [
+    "senior",
+    "sr",
+    "sde 2",
+    "sde-2",
+    "sde ii",
+    "sde 3",
+    "lead",
+    "staff",
+    "principal",
+    "architect",
+    "manager",
+    "ii",
+    "iii",
+    "2+",
+    "3+",
+    "4+",
+    "5+",
+  ],
+};
+
+function matchesSemanticJobFilter(job, levelFilter, yearFilter, keywordText) {
+  const haystack = `${job.company || ""} ${job.role || ""} ${(job.required_skills || []).join(" ")}`.toLowerCase();
+
+  // 1. Role Level Semantic Check (handles synonyms across varied PDFs)
+  if (levelFilter && levelFilter !== "all") {
+    const synonyms = ROLE_SYNONYMS[levelFilter] || [levelFilter.toLowerCase()];
+    const hasMatch = synonyms.some((syn) => haystack.includes(syn));
+    // If filtering for fresher/internship, exclude obvious senior/VP/director roles
+    const isSeniorTitle = /\b(senior|sr\.?|lead|principal|staff|director|vp|vice president|head of|manager|architect)\b/i.test(
+      job.role || ""
+    );
+    if (levelFilter === "internship" && !hasMatch) return false;
+    if (levelFilter === "fresher" && isSeniorTitle && !hasMatch) return false;
+    if (levelFilter === "experienced" && !hasMatch) return false;
+  }
+
+  // 2. Batch / Graduation Year Check
+  if (yearFilter) {
+    const cleanYear = yearFilter.replace(/[^0-9]/g, "");
+    if (cleanYear) {
+      const otherYears = ["2024", "2025", "2026", "2027", "2028", "2029", "2030"].filter(
+        (y) => y !== cleanYear
+      );
+      const mentionsOtherYearOnly =
+        otherYears.some((oy) => haystack.includes(oy)) && !haystack.includes(cleanYear);
+      if (mentionsOtherYearOnly) return false;
+    }
+  }
+
+  // 3. Multi-Keyword / Synonym Search (comma-separated OR matching)
+  const rawKeywords = (keywordText || "")
+    .split(",")
+    .map((k) => k.trim().toLowerCase())
+    .filter(Boolean);
+  if (rawKeywords.length > 0) {
+    const anyKeywordMatched = rawKeywords.some((kw) => haystack.includes(kw));
+    if (!anyKeywordMatched) return false;
+  }
+
+  return true;
+}
 
 function formatSourceBadge(sourceType) {
   const s = (sourceType || "").toLowerCase();
@@ -46,12 +142,17 @@ export default function App() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
 
-  // Granular student eligibility filters
+  // Granular student eligibility filters (for Online Search)
   const [roleLevel, setRoleLevel] = useState("internship");
   const [degreeTrack, setDegreeTrack] = useState("btech");
   const [gradYear, setGradYear] = useState("");
   const [discoverQuery, setDiscoverQuery] = useState("");
   const [discovering, setDiscovering] = useState(false);
+
+  // Independent Upload / Sheet Filters (so seniors, juniors, or anyone can customize per PDF/CSV)
+  const [uploadRoleLevel, setUploadRoleLevel] = useState("all");
+  const [uploadGradYear, setUploadGradYear] = useState("");
+  const [uploadKeywords, setUploadKeywords] = useState("");
 
   // Navigation tabs: "online" | "uploaded" | "applications" | "resume"
   const [activeTab, setActiveTab] = useState("online");
@@ -87,8 +188,10 @@ export default function App() {
   const [editSubject, setEditSubject] = useState("");
   const [editBody, setEditBody] = useState("");
 
-  // UI feedback
+  // UI feedback & batch progress
   const [loadingId, setLoadingId] = useState(null);
+  const [batchProgress, setBatchProgress] = useState(null);
+  const [portalQueueRunning, setPortalQueueRunning] = useState(false);
   const [banner, setBanner] = useState(null);
 
   const notify = (type, message) => {
@@ -132,7 +235,7 @@ export default function App() {
 
   async function refreshData() {
     const params = new URLSearchParams({
-      limit: "200",
+      limit: "300",
       role_level: roleLevel,
       degree_track: degreeTrack,
       grad_year: gradYear,
@@ -162,7 +265,7 @@ export default function App() {
     if (!resumeUploaded || !resumeFileReady) {
       notify(
         "error",
-        "Upload your PDF resume in 'My Resume' first so worker.py can attach Resume.pdf!"
+        "Upload your PDF resume in 'My Resume' first so worker.py & portal autofill can attach Resume.pdf!"
       );
       setActiveTab("resume");
       return false;
@@ -242,7 +345,7 @@ export default function App() {
       if (res.launched) {
         notify(
           "success",
-          "Chromium opened & pre-filled from your resume (pitch copied to clipboard). Verify & click Submit!"
+          "Chrome opened with Auto-Apply AI helper! Verify fields and click Submit."
         );
       } else {
         window.open(applyUrl, "_blank", "noopener,noreferrer");
@@ -254,6 +357,23 @@ export default function App() {
     } finally {
       setLoadingId(null);
     }
+  }
+
+  async function handleRunPortalQueue(portalApps) {
+    if (!portalApps.length || portalQueueRunning) return;
+    setPortalQueueRunning(true);
+    let idx = 0;
+    for (const app of portalApps) {
+      idx += 1;
+      setBatchProgress({ done: idx, total: portalApps.length, label: `Portal: ${app.company}` });
+      await handleLaunchPortal(app.application_id, app.apply_target);
+      if (idx < portalApps.length) {
+        await new Promise((r) => setTimeout(r, 15000));
+      }
+    }
+    setBatchProgress(null);
+    setPortalQueueRunning(false);
+    notify("success", `Finished launching all ${portalApps.length} portal/form applications!`);
   }
 
   async function handleAuth(e) {
@@ -294,54 +414,72 @@ export default function App() {
   async function runAgentOnJobs(targetJobs) {
     const actionable = targetJobs.filter((j) => Boolean(j.apply_target));
     if (!actionable.length) {
-      notify("error", "No jobs with apply links or emails found in this list.");
+      notify("error", "No jobs with apply links or emails found in this filtered list.");
       return;
     }
     if (autopilot && !ensureResumeReadyForAutopilot()) return;
 
     setLoadingId("autopilot-batch");
     let doneCount = 0;
+    let emailQueuedCount = 0;
+    let portalReadyCount = 0;
     const nextCache = { ...draftCache };
+    const CONCURRENCY = 5;
 
-    for (const job of actionable) {
-      try {
-        const started = await apiFetch("/applications/start", {
-          method: "POST",
-          body: JSON.stringify({ job_id: job.job_id }),
-        });
-        nextCache[started.application_id] = started.draft;
-        doneCount += 1;
+    for (let i = 0; i < actionable.length; i += CONCURRENCY) {
+      const chunk = actionable.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        chunk.map(async (job) => {
+          try {
+            const started = await apiFetch("/applications/start", {
+              method: "POST",
+              body: JSON.stringify({ job_id: job.job_id }),
+            });
+            if (started.draft) {
+              nextCache[started.application_id] = started.draft;
+            }
 
-        if (autopilot) {
-          await apiFetch(`/applications/${started.application_id}/decision`, {
-            method: "POST",
-            body: JSON.stringify({
-              approved: true,
-              edited_subject: started.draft?.email_subject,
-              edited_body: appendGithubLink(started.draft?.email_body),
-            }),
-          });
-        }
-      } catch (err) {
-        if (err.message.toLowerCase().includes("resume")) {
-          notify("error", "Please upload your PDF resume first.");
-          setActiveTab("resume");
-          setLoadingId(null);
-          return;
-        }
-      }
+            if (autopilot) {
+              if (started.target_type === "portal" || started.status === "PORTAL_READY") {
+                portalReadyCount += 1;
+              } else {
+                const dec = await apiFetch(`/applications/${started.application_id}/decision`, {
+                  method: "POST",
+                  body: JSON.stringify({
+                    approved: true,
+                    edited_subject: started.draft?.email_subject,
+                    edited_body: appendGithubLink(started.draft?.email_body),
+                  }),
+                });
+                if (dec.target_type === "email") emailQueuedCount += 1;
+                else portalReadyCount += 1;
+              }
+            }
+            doneCount += 1;
+          } catch {
+            // Skip individual failures and keep batch moving
+          }
+        })
+      );
+
+      setBatchProgress({
+        done: Math.min(i + CONCURRENCY, actionable.length),
+        total: actionable.length,
+        label: "Processing & moving jobs to Applied & Ready",
+      });
+      saveDraftCache(nextCache);
+      await refreshData();
     }
 
-    saveDraftCache(nextCache);
-    await refreshData();
+    setBatchProgress(null);
     setLoadingId(null);
 
     if (doneCount > 0) {
       notify(
         "success",
         autopilot
-          ? `Auto-queued ${doneCount} application(s) with Resume.pdf & GitHub link attached!`
-          : `Generated ${doneCount} tailored draft(s) ready for review.`
+          ? `Moved ${doneCount} jobs to Applied & Ready: ${emailQueuedCount} email(s) queued to worker.py + ${portalReadyCount} portal link(s) ready!`
+          : `Moved ${doneCount} job(s) to Applied & Ready for review.`
       );
       setActiveTab("applications");
     }
@@ -364,11 +502,10 @@ export default function App() {
       setRole("");
       setApplyTarget("");
       setRawJd("");
-      setRoleLevel("all");
       await refreshData();
       setActiveTab("uploaded");
       if (autopilot && res.apply_target) {
-        await runAgentOnJobs([res]);
+        await handleSingleJobAction(res);
       } else {
         notify("success", `Added ${res.company} — ${res.role} to Uploaded Jobs.`);
       }
@@ -386,10 +523,12 @@ export default function App() {
     try {
       const form = new FormData();
       form.append("file", file);
+      // Send the user's chosen Sheet-specific filters (not hardcoded to a single batch/level)
       const q = new URLSearchParams({
-        role_level: roleLevel,
-        degree_track: degreeTrack,
-        grad_year: gradYear,
+        role_level: uploadRoleLevel,
+        degree_track: "all",
+        grad_year: uploadGradYear,
+        custom_keywords: uploadKeywords.trim(),
       });
       const res = await apiFetch(`/jobs/ingest/file?${q.toString()}`, {
         method: "POST",
@@ -397,7 +536,10 @@ export default function App() {
       });
       await refreshData();
       setActiveTab("uploaded");
-      notify("success", `Imported ${res.total_processed} matching job(s) from ${file.name}!`);
+      notify(
+        "success",
+        `Extracted ${res.total_processed} matching role(s) from ${file.name}! Refine further below or Apply to All.`
+      );
     } catch (err) {
       notify("error", err.message);
     } finally {
@@ -424,7 +566,7 @@ export default function App() {
       localStorage.setItem("aa_resume_name", file.name);
       notify(
         "success",
-        "Latest resume saved! All future emails will automatically attach this PDF."
+        "Latest resume saved! All future emails & portal forms will automatically attach this PDF."
       );
     } catch (err) {
       notify("error", err.message);
@@ -476,11 +618,19 @@ export default function App() {
         method: "POST",
         body: JSON.stringify({ job_id: job.job_id }),
       });
-      const nextCache = { ...draftCache, [res.application_id]: res.draft };
-      saveDraftCache(nextCache);
+      if (res.draft) {
+        const nextCache = { ...draftCache, [res.application_id]: res.draft };
+        saveDraftCache(nextCache);
+      }
+
+      if (res.target_type === "portal" || res.status === "PORTAL_READY") {
+        await refreshData();
+        await handleLaunchPortal(res.application_id, res.apply_target || job.apply_target);
+        return;
+      }
 
       if (autopilot) {
-        const dec = await apiFetch(`/applications/${res.application_id}/decision`, {
+        await apiFetch(`/applications/${res.application_id}/decision`, {
           method: "POST",
           body: JSON.stringify({
             approved: true,
@@ -489,14 +639,10 @@ export default function App() {
           }),
         });
         await refreshData();
-        if (dec.target_type === "portal" && dec.apply_target) {
-          await handleLaunchPortal(res.application_id, dec.apply_target);
-        } else {
-          notify(
-            "success",
-            `Queued email for ${job.company} with Resume.pdf & GitHub link attached!`
-          );
-        }
+        notify(
+          "success",
+          `Queued email for ${job.company} & moved to Applied & Ready!`
+        );
       } else {
         openReviewModal(
           res.application_id,
@@ -623,19 +769,27 @@ export default function App() {
     );
   }
 
-  const onlineJobs = jobs.filter((j) => j.source_group === "online");
-  const uploadedJobs = jobs.filter((j) => j.source_group !== "online");
-  const visibleJobs = activeTab === "online" ? onlineJobs : uploadedJobs;
-
+  // Exclude already-applied jobs so they live exclusively in "Applied & Ready"
   const appByJobId = Object.fromEntries(applications.map((a) => [a.job_id, a]));
-  const unappliedVisible = visibleJobs.filter((j) => !appByJobId[j.job_id] && Boolean(j.apply_target));
+  const onlineJobs = jobs.filter((j) => j.source_group === "online" && !appByJobId[j.job_id]);
+  const rawUploadedJobs = jobs.filter((j) => j.source_group !== "online" && !appByJobId[j.job_id]);
+
+  // Apply live semantic synonym filtering on Uploaded Sheets & JDs so any user can slice by role/year/keywords
+  const uploadedJobs = rawUploadedJobs.filter((j) =>
+    matchesSemanticJobFilter(j, uploadRoleLevel, uploadGradYear, uploadKeywords)
+  );
+
+  const visibleJobs = activeTab === "online" ? onlineJobs : uploadedJobs;
+  const unappliedVisible = visibleJobs.filter((j) => Boolean(j.apply_target));
   const pendingCount = applications.filter((a) => a.status === "PENDING_APPROVAL").length;
   const activeCount = applications.filter((a) =>
     ["APPROVED", "SENT", "PORTAL_READY"].includes(a.status)
   ).length;
+  const portalReadyApps = applications.filter(
+    (a) => a.status === "PORTAL_READY" && a.apply_target?.startsWith("http")
+  );
 
   function renderJobCard(job) {
-    const existingApp = appByJobId[job.job_id];
     const isUrl = job.apply_target?.startsWith("http");
     const badge = formatSourceBadge(job.source_type);
     return (
@@ -698,41 +852,7 @@ export default function App() {
         </div>
 
         <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-          {existingApp ? (
-            <div className="w-full flex gap-2">
-              <button
-                onClick={() =>
-                  existingApp.status === "PENDING_APPROVAL"
-                    ? openReviewModal(
-                        existingApp.application_id,
-                        job.company,
-                        job.role,
-                        job.apply_target
-                      )
-                    : setActiveTab("applications")
-                }
-                className="flex-1 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-xs font-medium text-slate-700 cursor-pointer"
-              >
-                {existingApp.status === "PENDING_APPROVAL"
-                  ? "Review Draft →"
-                  : existingApp.status === "APPROVED"
-                  ? "✓ Queued (Email)"
-                  : existingApp.status === "SENT"
-                  ? "✓ Email Sent"
-                  : existingApp.status === "PORTAL_READY"
-                  ? "✓ Pitch Ready"
-                  : `Status: ${existingApp.status}`}
-              </button>
-              {isUrl && (
-                <button
-                  onClick={() => handleLaunchPortal(existingApp.application_id, job.apply_target)}
-                  className="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium flex items-center gap-1 cursor-pointer"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" /> Open & Auto-Fill
-                </button>
-              )}
-            </div>
-          ) : !job.apply_target ? (
+          {!job.apply_target ? (
             <button
               onClick={() => handleFindLink(job)}
               disabled={loadingId === `link-${job.job_id}`}
@@ -761,7 +881,7 @@ export default function App() {
               ) : isUrl ? (
                 <>
                   <ExternalLink className="h-3.5 w-3.5" />
-                  {autopilot ? "Prepare Pitch & Open Link" : "Draft Portal Pitch"}
+                  Open & Auto-Fill
                 </>
               ) : (
                 <>
@@ -827,11 +947,31 @@ export default function App() {
           </div>
         )}
 
+        {batchProgress && (
+          <div className="mb-6 p-4 rounded-2xl bg-sky-50 border border-sky-200 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 text-sm text-sky-900">
+              <Loader2 className="h-4 w-4 animate-spin text-sky-600 shrink-0" />
+              <span>
+                <strong>
+                  {batchProgress.label}: {batchProgress.done} / {batchProgress.total}
+                </strong>{" "}
+                — live progress updating automatically...
+              </span>
+            </div>
+            <div className="w-40 h-2 bg-sky-200 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-sky-600 transition-all"
+                style={{ width: `${Math.round((batchProgress.done / batchProgress.total) * 100)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
         {(!resumeUploaded || !resumeFileReady) && (
           <div className="mb-6 p-4 rounded-2xl bg-teal-50/80 border border-teal-200/80 flex flex-wrap items-center justify-between gap-4">
             <div className="text-sm text-teal-900">
               <strong>Step 1:</strong> Upload your PDF resume so the agent knows your real
-              projects and attaches <code>Resume.pdf</code> to every outgoing email.
+              projects and attaches <code>Resume.pdf</code> to every outgoing email & portal form.
             </div>
             <button
               onClick={() => setActiveTab("resume")}
@@ -846,7 +986,7 @@ export default function App() {
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
           <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-2xs">
             <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
-              <span>ONLINE / UPLOADED JOBS</span>
+              <span>NEW UNAPPLIED JOBS</span>
               <div className="h-7 w-7 rounded-lg bg-teal-50 flex items-center justify-center">
                 <Briefcase className="h-4 w-4 text-teal-600" />
               </div>
@@ -868,7 +1008,7 @@ export default function App() {
           </div>
           <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-2xs">
             <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
-              <span>READY / SENT</span>
+              <span>APPLIED & READY</span>
               <div className="h-7 w-7 rounded-lg bg-emerald-50 flex items-center justify-center">
                 <CheckCircle2 className="h-4 w-4 text-emerald-600" />
               </div>
@@ -877,57 +1017,59 @@ export default function App() {
           </div>
         </div>
 
-        {/* Shared Student Eligibility Filter Bar */}
-        <div className="flex flex-wrap items-center gap-3 mb-6 p-3 bg-white rounded-2xl border border-slate-200/80 shadow-2xs">
-          <span className="text-xs font-semibold text-slate-500 px-1">FILTERS:</span>
-          <select
-            value={roleLevel}
-            onChange={(e) => setRoleLevel(e.target.value)}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-slate-50 cursor-pointer"
-          >
-            <option value="internship">Internships Only</option>
-            <option value="fresher">Fresher / Entry-Level</option>
-            <option value="all">All Role Levels</option>
-          </select>
+        {/* Online Search Eligibility Filter Bar */}
+        {activeTab === "online" && (
+          <div className="flex flex-wrap items-center gap-3 mb-6 p-3 bg-white rounded-2xl border border-slate-200/80 shadow-2xs">
+            <span className="text-xs font-semibold text-slate-500 px-1">ONLINE FILTERS:</span>
+            <select
+              value={roleLevel}
+              onChange={(e) => setRoleLevel(e.target.value)}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-slate-50 cursor-pointer"
+            >
+              <option value="internship">Internships Only</option>
+              <option value="fresher">Fresher / Entry-Level</option>
+              <option value="all">All Role Levels</option>
+            </select>
 
-          <select
-            value={degreeTrack}
-            onChange={(e) => setDegreeTrack(e.target.value)}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-slate-50 cursor-pointer"
-          >
-            <option value="btech">B.Tech / Undergraduate</option>
-            <option value="mtech">M.Tech / Masters</option>
-            <option value="phd">PhD / Doctoral</option>
-            <option value="all">All Degrees</option>
-          </select>
+            <select
+              value={degreeTrack}
+              onChange={(e) => setDegreeTrack(e.target.value)}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-slate-50 cursor-pointer"
+            >
+              <option value="btech">B.Tech / Undergraduate</option>
+              <option value="mtech">M.Tech / Masters</option>
+              <option value="phd">PhD / Doctoral</option>
+              <option value="all">All Degrees</option>
+            </select>
 
-          <select
-            value={gradYear}
-            onChange={(e) => setGradYear(e.target.value)}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-slate-50 cursor-pointer"
-          >
-            <option value="">Any Batch / Season</option>
-            <option value="2026">2026 Passing Batch</option>
-            <option value="2027">2027 Passing Batch</option>
-            <option value="2028">2028 Passing Batch</option>
-            <option value="2029">2029 Passing Batch</option>
-            <option value="Summer 2027">Summer 2027 Internship</option>
-            <option value="Summer 2028">Summer 2028 Internship</option>
-            <option value="Winter 2027">Winter 2027 Internship</option>
-          </select>
+            <select
+              value={gradYear}
+              onChange={(e) => setGradYear(e.target.value)}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-slate-50 cursor-pointer"
+            >
+              <option value="">Any Batch / Season</option>
+              <option value="2026">2026 Passing Batch</option>
+              <option value="2027">2027 Passing Batch</option>
+              <option value="2028">2028 Passing Batch</option>
+              <option value="2029">2029 Passing Batch</option>
+              <option value="Summer 2027">Summer 2027 Internship</option>
+              <option value="Summer 2028">Summer 2028 Internship</option>
+              <option value="Winter 2027">Winter 2027 Internship</option>
+            </select>
 
-          <div className="ml-auto flex items-center gap-2">
-            {jobs.length > 0 && (
-              <button
-                onClick={handleClearJobs}
-                disabled={loadingId === "clear-jobs"}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-medium cursor-pointer"
-              >
-                <Trash2 className="h-3.5 w-3.5" /> Clear All
-              </button>
-            )}
+            <div className="ml-auto flex items-center gap-2">
+              {(jobs.length > 0 || applications.length > 0) && (
+                <button
+                  onClick={handleClearJobs}
+                  disabled={loadingId === "clear-jobs"}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-medium cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Clear All
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* 4 Completely Separated Tabs */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 pb-4 mb-6">
@@ -939,7 +1081,7 @@ export default function App() {
                 label: `Uploaded Sheets & JDs (${uploadedJobs.length})`,
                 icon: FileSpreadsheet,
               },
-              { id: "applications", label: `Applications (${applications.length})`, icon: Send },
+              { id: "applications", label: `Applied & Ready (${applications.length})`, icon: Send },
               {
                 id: "resume",
                 label: resumeUploaded && resumeFileReady ? "My Resume ✓" : "My Resume",
@@ -965,20 +1107,52 @@ export default function App() {
             })}
           </div>
 
-          {(activeTab === "online" || activeTab === "uploaded") && unappliedVisible.length > 0 && (
-            <button
-              onClick={() => runAgentOnJobs(unappliedVisible)}
-              disabled={loadingId === "autopilot-batch"}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer"
-            >
-              {loadingId === "autopilot-batch" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Zap className="h-3.5 w-3.5" />
-              )}
-              Apply to All {activeTab === "online" ? "Online" : "Uploaded"} ({unappliedVisible.length})
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {(activeTab === "online" || activeTab === "uploaded") && unappliedVisible.length > 0 && (
+              <button
+                onClick={() => runAgentOnJobs(unappliedVisible)}
+                disabled={loadingId === "autopilot-batch"}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer"
+              >
+                {loadingId === "autopilot-batch" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Zap className="h-3.5 w-3.5" />
+                )}
+                {batchProgress
+                  ? `Processing ${batchProgress.done}/${batchProgress.total}...`
+                  : `Apply to All ${activeTab === "online" ? "Online" : "Uploaded"} (${unappliedVisible.length})`}
+              </button>
+            )}
+
+            {activeTab === "applications" && portalReadyApps.length > 0 && (
+              <button
+                onClick={() => handleRunPortalQueue(portalReadyApps)}
+                disabled={portalQueueRunning}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                {portalQueueRunning ? (
+                  <>
+                    <Square className="h-3.5 w-3.5" /> Running Auto-Fill Queue...
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-3.5 w-3.5" /> Auto-Fill All Portals ({portalReadyApps.length})
+                  </>
+                )}
+              </button>
+            )}
+
+            {activeTab !== "online" && (jobs.length > 0 || applications.length > 0) && (
+              <button
+                onClick={handleClearJobs}
+                disabled={loadingId === "clear-jobs"}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-medium cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Clear All
+              </button>
+            )}
+          </div>
         </div>
 
         {/* ---------------- TAB 1: ONLINE SEARCH & RESULTS ONLY ---------------- */}
@@ -1017,11 +1191,11 @@ export default function App() {
               <div className="text-center py-16 bg-white/70 border border-dashed border-slate-300 rounded-2xl">
                 <Globe className="h-8 w-8 text-slate-400 mx-auto mb-3" />
                 <p className="text-sm text-slate-600 font-medium mb-1">
-                  No online search results yet
+                  No new unapplied online jobs right now
                 </p>
                 <p className="text-xs text-slate-500">
-                  Click <strong>Search Online for My Resume</strong> above to fetch B.Tech{" "}
-                  {roleLevel} openings from LinkedIn, Carrerlift, Ashby, Greenhouse, Lever & Remote boards.
+                  Click <strong>Search Online for My Resume</strong> to discover fresh roles, or check{" "}
+                  <strong>Applied & Ready ({applications.length})</strong> for jobs you already processed.
                 </p>
               </div>
             ) : (
@@ -1039,16 +1213,57 @@ export default function App() {
               <div className="bg-white border border-slate-200/80 rounded-2xl p-6 space-y-4 shadow-2xs">
                 <div>
                   <h2 className="text-base font-semibold text-slate-800">
-                    Bulk Upload Hiring PDF / Excel / CSV
+                    Bulk Upload Any Hiring PDF / Excel / CSV
                   </h2>
                   <p className="text-xs text-slate-500 mt-1">
-                    Extracts every row & embedded Apply URL in parallel (~5s for multi-page PDFs)
-                    using your active Degree/Batch filters above.
+                    Works with any column layout or row count. Choose your own role level, batch,
+                    or keywords below—matches synonyms automatically (e.g. Intern / Trainee, SDE-1 /
+                    Entry Level / Grad, Senior / Lead).
                   </p>
                 </div>
 
+                {/* User-Customizable Sheet Extraction Filters (Works for Juniors, Seniors, or All) */}
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 uppercase tracking-wider">
+                    <Filter className="h-3.5 w-3.5 text-teal-600" />
+                    Your Custom Filter Preferences (Applied to Upload & Results)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <select
+                      value={uploadRoleLevel}
+                      onChange={(e) => setUploadRoleLevel(e.target.value)}
+                      className="px-3 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 bg-white cursor-pointer"
+                    >
+                      <option value="all">All Role Levels (Extract Everything)</option>
+                      <option value="internship">Internships / Trainee / Summer / Winter</option>
+                      <option value="fresher">Fresher / Entry-Level / SDE-1 / Grad</option>
+                      <option value="experienced">Experienced / Senior / SDE-2 / Lead</option>
+                    </select>
+
+                    <select
+                      value={uploadGradYear}
+                      onChange={(e) => setUploadGradYear(e.target.value)}
+                      className="px-3 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 bg-white cursor-pointer"
+                    >
+                      <option value="">Any Batch / Passing Year</option>
+                      <option value="2025">2025 Batch</option>
+                      <option value="2026">2026 Batch</option>
+                      <option value="2027">2027 Batch</option>
+                      <option value="2028">2028 Batch</option>
+                      <option value="2029">2029 Batch</option>
+                    </select>
+                  </div>
+                  <input
+                    type="text"
+                    value={uploadKeywords}
+                    onChange={(e) => setUploadKeywords(e.target.value)}
+                    placeholder="Optional keywords/synonyms (comma-separated, e.g. Backend, AI, Python, React, Analyst)"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-teal-500"
+                  />
+                </div>
+
                 <label
-                  className={`flex flex-col items-center justify-center border-2 border-dashed border-slate-200 hover:border-teal-400 rounded-2xl p-8 transition bg-slate-50/60 hover:bg-teal-50/30 ${
+                  className={`flex flex-col items-center justify-center border-2 border-dashed border-slate-200 hover:border-teal-400 rounded-2xl p-6 transition bg-slate-50/60 hover:bg-teal-50/30 ${
                     loadingId === "ingest-file" ? "pointer-events-none opacity-70" : "cursor-pointer"
                   }`}
                 >
@@ -1059,7 +1274,7 @@ export default function App() {
                   )}
                   <span className="text-sm font-medium text-slate-700">
                     {loadingId === "ingest-file"
-                      ? "Extracting pages & links in parallel..."
+                      ? "Extracting rows & hyperlinks in parallel..."
                       : "Choose PDF, Excel, or CSV File"}
                   </span>
                   <span className="text-xs text-slate-400 mt-1">Supports .pdf, .xlsx, .xls, .csv</span>
@@ -1104,7 +1319,7 @@ export default function App() {
                 />
                 <textarea
                   required
-                  rows={3}
+                  rows={5}
                   placeholder="Paste the job description here..."
                   value={rawJd}
                   onChange={(e) => setRawJd(e.target.value)}
@@ -1113,7 +1328,7 @@ export default function App() {
                 <button
                   type="submit"
                   disabled={loadingId === "ingest-text"}
-                  className="w-full py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   {loadingId === "ingest-text" ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1125,26 +1340,53 @@ export default function App() {
               </form>
             </div>
 
-            {uploadedJobs.length > 0 && (
+            {rawUploadedJobs.length > 0 && (
               <div className="space-y-3">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Imported From Your Files ({uploadedJobs.length})
-                </h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {uploadedJobs.map(renderJobCard)}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Matching Roles From Your Files ({uploadedJobs.length} shown of{" "}
+                    {rawUploadedJobs.length} unapplied)
+                  </h3>
+                  {(uploadRoleLevel !== "all" || uploadGradYear || uploadKeywords) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUploadRoleLevel("all");
+                        setUploadGradYear("");
+                        setUploadKeywords("");
+                      }}
+                      className="text-xs font-medium text-teal-700 hover:underline cursor-pointer"
+                    >
+                      Reset Sheet Filters
+                    </button>
+                  )}
                 </div>
+
+                {uploadedJobs.length === 0 ? (
+                  <div className="text-center py-10 bg-white border border-dashed border-slate-300 rounded-2xl">
+                    <p className="text-xs text-slate-600">
+                      No imported jobs match your current sheet filter above. Try switching{" "}
+                      <strong>Role Level</strong> to <strong>All Role Levels</strong> or clearing
+                      keywords.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {uploadedJobs.map(renderJobCard)}
+                  </div>
+                )}
               </div>
             )}
           </div>
         )}
 
-        {/* ---------------- TAB 3: APPLICATIONS TRACKER ---------------- */}
+        {/* ---------------- TAB 3: APPLIED & READY TRACKER ---------------- */}
         {activeTab === "applications" && (
           <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden shadow-2xs">
             {applications.length === 0 ? (
               <div className="text-center py-16">
                 <p className="text-sm text-slate-500">
-                  No applications yet. Apply from <strong>Online Search</strong> or{" "}
+                  No applied or queued jobs yet. Apply from <strong>Online Search</strong> or{" "}
                   <strong>Uploaded Sheets</strong>.
                 </p>
               </div>
