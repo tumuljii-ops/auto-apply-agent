@@ -1,3 +1,4 @@
+from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy import delete, func,select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,8 +43,12 @@ async def upload_resume(
             detail="Only PDF files are supported.",
         )
 
-    # 2. File ke raw bytes RAM mein read karo
+    # 2. File ke raw bytes RAM mein read karo & overwrite old PDF on disk
     file_bytes = await file.read()
+    upload_dir = Path("uploads")
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    (upload_dir / f"resume_{current_user.id}.pdf").write_bytes(file_bytes)
+    (upload_dir / "latest_resume.pdf").write_bytes(file_bytes)
     raw_text = extract_text_from_pdf(file_bytes)
     if not raw_text.strip():
         raise HTTPException(
@@ -105,3 +110,16 @@ async def search_resume(
             for row in rows
         ],
     }
+
+@router.delete("/")
+async def delete_resume(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await db.execute(delete(ResumeChunk).where(ResumeChunk.user_id == current_user.id))
+    await db.commit()
+    for fname in (f"resume_{current_user.id}.pdf", "latest_resume.pdf"):
+        p = Path("uploads") / fname
+        if p.exists():
+            p.unlink()
+    return {"status": "deleted", "message": "Old resume deleted cleanly."}

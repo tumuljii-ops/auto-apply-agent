@@ -122,7 +122,12 @@ def recover_in_flight_jobs() -> int:
     return recovered
 
 
-def send_email_smtp(to_email: str, subject: str, body: str) -> None:
+def send_email_smtp(to_email: str, subject: str, body: str, user_id: str | None = None) -> None:
+    github_url = os.getenv("GITHUB_URL", "https://github.com/tumuljii").strip()
+    clean_body = body.strip()
+    if github_url and "github.com" not in clean_body.lower():
+        clean_body = f"{clean_body}\n\nGitHub: {github_url}"
+
     if DRY_RUN:
         log.info("[DRY RUN] Simulated email -> To: %s | Subject: %s", to_email, subject)
         return
@@ -136,7 +141,25 @@ def send_email_smtp(to_email: str, subject: str, body: str) -> None:
     msg["From"] = SMTP_USER
     msg["To"] = to_email
     msg["Subject"] = subject.strip()
-    msg.set_content(body.strip())
+    msg.set_content(clean_body)
+
+    candidates = []
+    if user_id:
+        candidates.append(os.path.join("uploads", f"resume_{user_id}.pdf"))
+    candidates.append(os.path.join("uploads", "latest_resume.pdf"))
+
+    attached_file = next((p for p in candidates if os.path.exists(p)), None)
+    if attached_file:
+        with open(attached_file, "rb") as pdf_f:
+            msg.add_attachment(
+                pdf_f.read(),
+                maintype="application",
+                subtype="pdf",
+                filename="Resume.pdf",
+            )
+        log.info("Attached latest resume PDF (%s) for %s", attached_file, to_email)
+    else:
+        log.warning("No resume PDF found in backend/uploads/ ? upload resume in UI first!")
 
     with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT) as server:
         server.ehlo()
@@ -206,7 +229,7 @@ async def process_payload(raw_payload: str) -> None:
                 return
 
             try:
-                await asyncio.to_thread(send_email_smtp, recipient, subject, body)
+                await asyncio.to_thread(send_email_smtp, recipient, subject, body, str(app_row.user_id))
             except smtplib.SMTPAuthenticationError as auth_err:
                 log.critical(
                     "SMTP Authentication failed (check 16-char App Password): %s. "

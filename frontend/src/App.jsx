@@ -47,7 +47,8 @@ export default function App() {
 
   // Navigation tabs: "online" | "uploaded" | "applications" | "resume"
   const [activeTab, setActiveTab] = useState("online");
-  const [autopilot, setAutopilot] = useState(true);
+  // Default to Review Mode (false) so human approval is mandatory before sending
+  const [autopilot, setAutopilot] = useState(false);
   const [jobs, setJobs] = useState([]);
   const [applications, setApplications] = useState([]);
   const [draftCache, setDraftCache] = useState(() => {
@@ -317,7 +318,7 @@ export default function App() {
           ? `Prepared ${doneCount} application(s)! Emails are queued for worker.py; portal links are ready to open.`
           : `Generated ${doneCount} tailored draft(s) ready for review.`
       );
-      if (autopilot) setActiveTab("applications");
+      setActiveTab("applications");
     }
   }
 
@@ -395,12 +396,28 @@ export default function App() {
       setResumeFileName(file.name);
       localStorage.setItem("aa_resume_ready", "true");
       localStorage.setItem("aa_resume_name", file.name);
-      notify("success", "Resume saved! Click 'Find Jobs Online' to search for your profile.");
+      notify("success", "Updated resume saved! Both RAG search & email attachments will use this PDF.");
     } catch (err) {
       notify("error", err.message);
     } finally {
       setLoadingId(null);
       e.target.value = "";
+    }
+  }
+
+  async function handleDeleteResume() {
+    setLoadingId("delete-resume");
+    try {
+      await apiFetch("/resume/", { method: "DELETE" });
+      setResumeUploaded(false);
+      setResumeFileName("");
+      localStorage.removeItem("aa_resume_ready");
+      localStorage.removeItem("aa_resume_name");
+      notify("success", "Old resume deleted cleanly. Upload your new resume PDF anytime.");
+    } catch (err) {
+      notify("error", err.message);
+    } finally {
+      setLoadingId(null);
     }
   }
 
@@ -478,7 +495,7 @@ export default function App() {
       } else if (res.target_type === "portal" && res.apply_target) {
         await handleLaunchPortal(res.application_id, res.apply_target);
       } else {
-        notify("success", "Approved & queued for Gmail SMTP dispatch!");
+        notify("success", "Approved & queued for Gmail SMTP dispatch (with Resume.pdf attached)!");
       }
       if (res.final_status) setActiveTab("applications");
     } catch (err) {
@@ -786,7 +803,7 @@ export default function App() {
             </div>
             <div className="text-2xl font-bold text-slate-800">
               {onlineJobs.length} <span className="text-xs font-normal text-slate-400">online</span>{" "}
-              • {uploadedJobs.length}{" "}
+              · {uploadedJobs.length}{" "}
               <span className="text-xs font-normal text-slate-400">uploaded</span>
             </div>
           </div>
@@ -823,7 +840,7 @@ export default function App() {
             <option value="all">All Role Levels</option>
           </select>
 
-         <select
+          <select
             value={degreeTrack}
             onChange={(e) => setDegreeTrack(e.target.value)}
             className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-slate-50 cursor-pointer"
@@ -1179,8 +1196,8 @@ export default function App() {
             <div>
               <h2 className="text-lg font-semibold text-slate-800">Your Resume Profile</h2>
               <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                Upload your resume PDF once. Both Online Search and Uploaded Sheet matching use only
-                your verified skills and projects.
+                Upload your resume PDF once. Both Online Search, Uploaded Sheet matching, and
+                outgoing Gmail attachments automatically use your latest uploaded PDF.
               </p>
             </div>
 
@@ -1192,9 +1209,9 @@ export default function App() {
               )}
               <span className="text-sm font-medium text-slate-700">
                 {loadingId === "resume"
-                  ? "Processing your resume..."
+                  ? "Processing & saving your resume..."
                   : resumeUploaded
-                  ? "Replace Resume PDF"
+                  ? "Replace Resume PDF (Overwrites Old)"
                   : "Upload Resume (.pdf)"}
               </span>
               <span className="text-xs text-slate-400 mt-1">PDF format only</span>
@@ -1207,24 +1224,40 @@ export default function App() {
             </label>
 
             {resumeUploaded && (
-              <div className="p-4 rounded-xl bg-emerald-50/80 border border-emerald-200 flex items-center justify-between">
+              <div className="p-4 rounded-xl bg-emerald-50/80 border border-emerald-200 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
                   <div>
                     <div className="text-xs font-semibold text-emerald-800">
-                      Resume Active & Ready
+                      Resume Active & Attached to Outreach
                     </div>
                     {resumeFileName && (
                       <div className="text-[11px] text-emerald-700">{resumeFileName}</div>
                     )}
                   </div>
                 </div>
-                <button
-                  onClick={() => setActiveTab("online")}
-                  className="text-xs font-medium text-teal-700 hover:underline cursor-pointer"
-                >
-                  Go to Online Search →
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDeleteResume}
+                    disabled={loadingId === "delete-resume"}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-medium cursor-pointer"
+                  >
+                    {loadingId === "delete-resume" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    Delete Resume
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("online")}
+                    className="text-xs font-medium text-teal-700 hover:underline cursor-pointer"
+                  >
+                    Online Search →
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -1261,7 +1294,7 @@ export default function App() {
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                  Tailored Pitch / Cover Note
+                  Tailored Pitch / Cover Note (Resume.pdf & GitHub link auto-attached on send)
                 </label>
                 <textarea
                   rows={10}
