@@ -1,6 +1,7 @@
 from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from sqlalchemy import delete, func,select
+from fastapi.responses import FileResponse
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import ResumeChunk, User
@@ -25,10 +26,29 @@ async def get_resume_status(
         .select_from(ResumeChunk)
         .where(ResumeChunk.user_id == current_user.id)
     )
+    pdf_path = Path("uploads") / f"resume_{current_user.id}.pdf"
+    if not pdf_path.exists():
+        pdf_path = Path("uploads") / "latest_resume.pdf"
+
     return {
         "has_resume": (count or 0) > 0,
         "total_chunks": count or 0,
+        "file_attached": pdf_path.exists(),
+        "file_size_kb": round(pdf_path.stat().st_size / 1024, 1) if pdf_path.exists() else 0,
     }
+
+
+@router.get("/file")
+async def get_resume_file(current_user: User = Depends(get_current_user)):
+    for fname in (f"resume_{current_user.id}.pdf", "latest_resume.pdf"):
+        p = Path("uploads") / fname
+        if p.exists():
+            return FileResponse(p, media_type="application/pdf", filename="Resume.pdf")
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="Resume PDF not found on disk. Re-upload in My Resume.",
+    )
+
 
 @router.post("/upload", status_code=status.HTTP_201_CREATED)
 async def upload_resume(
@@ -49,6 +69,7 @@ async def upload_resume(
     upload_dir.mkdir(parents=True, exist_ok=True)
     (upload_dir / f"resume_{current_user.id}.pdf").write_bytes(file_bytes)
     (upload_dir / "latest_resume.pdf").write_bytes(file_bytes)
+
     raw_text = extract_text_from_pdf(file_bytes)
     if not raw_text.strip():
         raise HTTPException(
@@ -110,6 +131,7 @@ async def search_resume(
             for row in rows
         ],
     }
+
 
 @router.delete("/")
 async def delete_resume(

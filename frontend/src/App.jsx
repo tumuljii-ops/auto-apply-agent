@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 
 const API_BASE = "http://localhost:8000";
+const GITHUB_URL = "https://github.com/tumuljii";
 
 function formatSourceBadge(sourceType) {
   const s = (sourceType || "").toLowerCase();
@@ -31,6 +32,13 @@ function formatSourceBadge(sourceType) {
   return "UPLOADED";
 }
 
+function appendGithubLink(body) {
+  const clean = (body || "").trim();
+  if (!clean) return "";
+  if (clean.toLowerCase().includes("github.com")) return clean;
+  return `${clean}\n\nGitHub: ${GITHUB_URL}`;
+}
+
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem("aa_token") || "");
   const [user, setUser] = useState(null);
@@ -39,16 +47,16 @@ export default function App() {
   const [password, setPassword] = useState("");
 
   // Granular student eligibility filters
-  const [roleLevel, setRoleLevel] = useState("internship"); // "internship" | "fresher" | "all"
-  const [degreeTrack, setDegreeTrack] = useState("btech"); // "btech" | "masters" | "all"
-  const [gradYear, setGradYear] = useState(""); // "" | "2028" | "2027" | "Summer 2027"
+  const [roleLevel, setRoleLevel] = useState("internship");
+  const [degreeTrack, setDegreeTrack] = useState("btech");
+  const [gradYear, setGradYear] = useState("");
   const [discoverQuery, setDiscoverQuery] = useState("");
   const [discovering, setDiscovering] = useState(false);
 
   // Navigation tabs: "online" | "uploaded" | "applications" | "resume"
   const [activeTab, setActiveTab] = useState("online");
-  // Default to Review Mode (false) so human approval is mandatory before sending
-  const [autopilot, setAutopilot] = useState(false);
+  // Autopilot ON by default for hands-free sending (toggle to Review Mode anytime)
+  const [autopilot, setAutopilot] = useState(true);
   const [jobs, setJobs] = useState([]);
   const [applications, setApplications] = useState([]);
   const [draftCache, setDraftCache] = useState(() => {
@@ -72,6 +80,7 @@ export default function App() {
   const [resumeFileName, setResumeFileName] = useState(
     () => localStorage.getItem("aa_resume_name") || ""
   );
+  const [resumeFileReady, setResumeFileReady] = useState(false);
 
   // Review Modal state
   const [reviewItem, setReviewItem] = useState(null);
@@ -138,6 +147,7 @@ export default function App() {
     setApplications(appList);
     const hasResume = Boolean(resumeStatus?.has_resume);
     setResumeUploaded(hasResume);
+    setResumeFileReady(Boolean(resumeStatus?.file_attached));
     if (hasResume) {
       localStorage.setItem("aa_resume_ready", "true");
     } else {
@@ -146,6 +156,18 @@ export default function App() {
       setResumeFileName("");
     }
     return { jobList, appList };
+  }
+
+  function ensureResumeReadyForAutopilot() {
+    if (!resumeUploaded || !resumeFileReady) {
+      notify(
+        "error",
+        "Upload your PDF resume in 'My Resume' first so worker.py can attach Resume.pdf!"
+      );
+      setActiveTab("resume");
+      return false;
+    }
+    return true;
   }
 
   async function handleClearJobs() {
@@ -265,6 +287,7 @@ export default function App() {
     setToken("");
     setUser(null);
     setResumeUploaded(false);
+    setResumeFileReady(false);
     setResumeFileName("");
   }
 
@@ -274,6 +297,8 @@ export default function App() {
       notify("error", "No jobs with apply links or emails found in this list.");
       return;
     }
+    if (autopilot && !ensureResumeReadyForAutopilot()) return;
+
     setLoadingId("autopilot-batch");
     let doneCount = 0;
     const nextCache = { ...draftCache };
@@ -293,7 +318,7 @@ export default function App() {
             body: JSON.stringify({
               approved: true,
               edited_subject: started.draft?.email_subject,
-              edited_body: started.draft?.email_body,
+              edited_body: appendGithubLink(started.draft?.email_body),
             }),
           });
         }
@@ -315,7 +340,7 @@ export default function App() {
       notify(
         "success",
         autopilot
-          ? `Prepared ${doneCount} application(s)! Emails are queued for worker.py; portal links are ready to open.`
+          ? `Auto-queued ${doneCount} application(s) with Resume.pdf & GitHub link attached!`
           : `Generated ${doneCount} tailored draft(s) ready for review.`
       );
       setActiveTab("applications");
@@ -393,10 +418,14 @@ export default function App() {
         body: form,
       });
       setResumeUploaded(true);
+      setResumeFileReady(true);
       setResumeFileName(file.name);
       localStorage.setItem("aa_resume_ready", "true");
       localStorage.setItem("aa_resume_name", file.name);
-      notify("success", "Updated resume saved! Both RAG search & email attachments will use this PDF.");
+      notify(
+        "success",
+        "Latest resume saved! All future emails will automatically attach this PDF."
+      );
     } catch (err) {
       notify("error", err.message);
     } finally {
@@ -410,6 +439,7 @@ export default function App() {
     try {
       await apiFetch("/resume/", { method: "DELETE" });
       setResumeUploaded(false);
+      setResumeFileReady(false);
       setResumeFileName("");
       localStorage.removeItem("aa_resume_ready");
       localStorage.removeItem("aa_resume_name");
@@ -421,7 +451,25 @@ export default function App() {
     }
   }
 
+  async function handlePreviewResumePdf() {
+    try {
+      const res = await fetch(`${API_BASE}/resume/file`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        throw new Error("Resume PDF not found on server. Upload it in My Resume first.");
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      window.open(url, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      notify("error", err.message);
+    }
+  }
+
   async function handleSingleJobAction(job) {
+    if (autopilot && !ensureResumeReadyForAutopilot()) return;
+
     setLoadingId(job.job_id);
     try {
       const res = await apiFetch("/applications/start", {
@@ -437,14 +485,17 @@ export default function App() {
           body: JSON.stringify({
             approved: true,
             edited_subject: res.draft?.email_subject,
-            edited_body: res.draft?.email_body,
+            edited_body: appendGithubLink(res.draft?.email_body),
           }),
         });
         await refreshData();
         if (dec.target_type === "portal" && dec.apply_target) {
           await handleLaunchPortal(res.application_id, dec.apply_target);
         } else {
-          notify("success", `Queued email outreach for ${job.company} (worker.py will send via Gmail)!`);
+          notify(
+            "success",
+            `Queued email for ${job.company} with Resume.pdf & GitHub link attached!`
+          );
         }
       } else {
         openReviewModal(
@@ -473,7 +524,7 @@ export default function App() {
       draft,
     });
     setEditSubject(draft.email_subject || `Application: ${roleTitle} — ${companyName}`);
-    setEditBody(draft.email_body || "");
+    setEditBody(appendGithubLink(draft.email_body || ""));
   }
 
   async function handleDecision(approved) {
@@ -485,7 +536,7 @@ export default function App() {
         body: JSON.stringify({
           approved,
           edited_subject: editSubject,
-          edited_body: editBody,
+          edited_body: appendGithubLink(editBody),
         }),
       });
       setReviewItem(null);
@@ -572,7 +623,6 @@ export default function App() {
     );
   }
 
-  // Strictly separate Online Search Results vs Uploaded Sheet Results
   const onlineJobs = jobs.filter((j) => j.source_group === "online");
   const uploadedJobs = jobs.filter((j) => j.source_group !== "online");
   const visibleJobs = activeTab === "online" ? onlineJobs : uploadedJobs;
@@ -777,11 +827,11 @@ export default function App() {
           </div>
         )}
 
-        {!resumeUploaded && (
+        {(!resumeUploaded || !resumeFileReady) && (
           <div className="mb-6 p-4 rounded-2xl bg-teal-50/80 border border-teal-200/80 flex flex-wrap items-center justify-between gap-4">
             <div className="text-sm text-teal-900">
               <strong>Step 1:</strong> Upload your PDF resume so the agent knows your real
-              projects and skills before searching or applying to roles.
+              projects and attaches <code>Resume.pdf</code> to every outgoing email.
             </div>
             <button
               onClick={() => setActiveTab("resume")}
@@ -890,7 +940,11 @@ export default function App() {
                 icon: FileSpreadsheet,
               },
               { id: "applications", label: `Applications (${applications.length})`, icon: Send },
-              { id: "resume", label: resumeUploaded ? "My Resume ✓" : "My Resume", icon: FileText },
+              {
+                id: "resume",
+                label: resumeUploaded && resumeFileReady ? "My Resume ✓" : "My Resume",
+                icon: FileText,
+              },
             ].map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
@@ -1229,7 +1283,9 @@ export default function App() {
                   <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
                   <div>
                     <div className="text-xs font-semibold text-emerald-800">
-                      Resume Active & Attached to Outreach
+                      {resumeFileReady
+                        ? "Resume Active & Attached to Outreach"
+                        : "Re-upload PDF to Save Attachment on Disk"}
                     </div>
                     {resumeFileName && (
                       <div className="text-[11px] text-emerald-700">{resumeFileName}</div>
@@ -1237,6 +1293,15 @@ export default function App() {
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
+                  {resumeFileReady && (
+                    <button
+                      type="button"
+                      onClick={handlePreviewResumePdf}
+                      className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-teal-400 text-xs font-medium text-teal-700 cursor-pointer"
+                    >
+                      Preview PDF ↗
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleDeleteResume}
@@ -1249,13 +1314,6 @@ export default function App() {
                       <Trash2 className="h-3.5 w-3.5" />
                     )}
                     Delete Resume
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab("online")}
-                    className="text-xs font-medium text-teal-700 hover:underline cursor-pointer"
-                  >
-                    Online Search →
                   </button>
                 </div>
               </div>
@@ -1294,7 +1352,7 @@ export default function App() {
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                  Tailored Pitch / Cover Note (Resume.pdf & GitHub link auto-attached on send)
+                  Tailored Pitch / Cover Note
                 </label>
                 <textarea
                   rows={10}
@@ -1302,6 +1360,49 @@ export default function App() {
                   onChange={(e) => setEditBody(e.target.value)}
                   className="w-full rounded-xl bg-slate-50/70 border border-slate-200 p-3 text-sm leading-relaxed"
                 />
+              </div>
+
+              {/* Visual Attachment Verification Card */}
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <FileText
+                    className={`h-5 w-5 shrink-0 ${
+                      resumeFileReady ? "text-teal-600" : "text-rose-500"
+                    }`}
+                  />
+                  <div>
+                    <div className="text-xs font-semibold text-slate-800">
+                      {resumeFileReady
+                        ? `Attached: ${resumeFileName || "Resume.pdf"}`
+                        : "Missing Resume PDF on Server!"}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {resumeFileReady
+                        ? "Verified on disk — will attach to this Gmail message"
+                        : "Upload your resume PDF in My Resume before approving"}
+                    </div>
+                  </div>
+                </div>
+                {resumeFileReady ? (
+                  <button
+                    type="button"
+                    onClick={handlePreviewResumePdf}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-teal-400 text-xs font-medium text-teal-700 cursor-pointer shrink-0"
+                  >
+                    Preview PDF ↗
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReviewItem(null);
+                      setActiveTab("resume");
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium cursor-pointer shrink-0"
+                  >
+                    Upload PDF
+                  </button>
+                )}
               </div>
             </div>
 
