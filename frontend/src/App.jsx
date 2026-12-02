@@ -225,11 +225,22 @@ function formatSourceBadge(sourceType) {
   return "UPLOADED";
 }
 
-function appendGithubLink(body) {
-  const clean = (body || "").trim();
-  if (!clean) return "";
-  if (clean.toLowerCase().includes("github.com")) return clean;
-  return `${clean}\n\nGitHub: ${GITHUB_URL}`;
+function buildFallbackPitch(companyName, roleTitle, userEmail) {
+  const displayName = userEmail?.includes("@")
+    ? userEmail
+        .split("@")[0]
+        .replace(/[._-]+/g, " ")
+        .replace(/\b\w/g, (c) => c.toUpperCase())
+    : "Candidate";
+
+  return `Hi ${companyName} Hiring Team,\n\nI am writing to express my strong interest in the ${roleTitle} role at ${companyName}. With hands-on experience building full-stack and AI-driven applications, I would love the opportunity to contribute to your engineering team.\n\nPlease find my resume attached for your review. Thank you for your time and consideration.\n\nBest regards,\n${displayName}`;
+}
+
+function ensurePitchBody(rawBody, companyName, roleTitle, userEmail) {
+  const clean = (rawBody || "").trim();
+  const base = clean || buildFallbackPitch(companyName, roleTitle, userEmail);
+  if (base.toLowerCase().includes("github.com")) return base;
+  return `${base}\n\nGitHub: ${GITHUB_URL}`;
 }
 
 export default function App() {
@@ -559,8 +570,16 @@ export default function App() {
                   method: "POST",
                   body: JSON.stringify({
                     approved: true,
-                    edited_subject: started.draft?.email_subject,
-                    edited_body: appendGithubLink(started.draft?.email_body),
+                    edited_subject:
+                      started.draft?.email_subject ||
+                      `Application: ${job.role} — ${job.company}`,
+                    edited_body: ensurePitchBody(
+                      started.draft?.email_body,
+                      job.company,
+                      job.role,
+                      user?.email
+                    ),
+                    user_email: user?.email || null,
                   }),
                 });
                 if (dec.target_type === "email") emailSentCount += 1;
@@ -590,7 +609,9 @@ export default function App() {
       notify(
         "success",
         autopilot
-          ? `Processed ${doneCount} jobs: ${emailSentCount} email(s) dispatched + ${portalReadyCount} portal link(s) ready!`
+          ? `Processed ${doneCount} jobs: ${emailSentCount} email(s) dispatched (BCC to ${
+              user?.email || "your Gmail"
+            }) + ${portalReadyCount} portal link(s) ready!`
           : `Moved ${doneCount} job(s) to Applied & Ready for review.`
       );
       setActiveTab("applications");
@@ -749,14 +770,22 @@ export default function App() {
           method: "POST",
           body: JSON.stringify({
             approved: true,
-            edited_subject: res.draft?.email_subject,
-            edited_body: appendGithubLink(res.draft?.email_body),
+            edited_subject:
+              res.draft?.email_subject || `Application: ${job.role} — ${job.company}`,
+            edited_body: ensurePitchBody(
+              res.draft?.email_body,
+              job.company,
+              job.role,
+              user?.email
+            ),
+            user_email: user?.email || null,
           }),
         });
         await refreshData();
         notify(
           dec.final_status === "FAILED" ? "error" : "success",
-          dec.delivery_message || `Email sent for ${job.company} & moved to Applied & Ready!`
+          dec.delivery_message ||
+            `Email sent for ${job.company} (BCC copy sent to ${user?.email || "your Gmail"})!`
         );
       } else {
         openReviewModal(
@@ -785,7 +814,7 @@ export default function App() {
       draft,
     });
     setEditSubject(draft.email_subject || `Application: ${roleTitle} — ${companyName}`);
-    setEditBody(appendGithubLink(draft.email_body || ""));
+    setEditBody(ensurePitchBody(draft.email_body, companyName, roleTitle, user?.email));
   }
 
   async function handleDecision(approved) {
@@ -797,7 +826,13 @@ export default function App() {
         body: JSON.stringify({
           approved,
           edited_subject: editSubject,
-          edited_body: appendGithubLink(editBody),
+          edited_body: ensurePitchBody(
+            editBody,
+            reviewItem.company,
+            reviewItem.role,
+            user?.email
+          ),
+          user_email: user?.email || null,
         }),
       });
       setReviewItem(null);
@@ -809,7 +844,8 @@ export default function App() {
       } else {
         notify(
           res.final_status === "FAILED" ? "error" : "success",
-          res.delivery_message || "Email sent with Resume.pdf attached!"
+          res.delivery_message ||
+            `Email sent with Resume.pdf (BCC copy sent to ${user?.email || "your Gmail"})!`
         );
       }
       if (res.final_status) setActiveTab("applications");
