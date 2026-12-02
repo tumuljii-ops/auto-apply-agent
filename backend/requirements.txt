@@ -18,10 +18,8 @@ google-genai
 greenlet
 h11
 httpcore
-httpcore2
 httptools
 httpx
-httpx2
 idna
 jsonpatch
 jsonpointer
@@ -48,6 +46,7 @@ pycparser
 pydantic
 pydantic-settings
 pydantic_core
+pymupdf
 pypdf
 python-dateutil
 python-dotenv
