@@ -1,5 +1,4 @@
 import asyncio
-import json
 import os
 import re
 import uuid
@@ -13,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agents.crag import crag_graph
 from app.db.models import Application, Job, ResumeChunk, User
 from app.db.session import get_db
+from app.executors.email_sender import EmailExecutor
 from app.routers.auth import get_current_user
 from app.services.portal_applier import (
     extract_candidate_profile,
@@ -93,7 +93,7 @@ async def start_application(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    effective_user_id = req.user_id or current_user.id
+    effective_user_id = current_user.id
 
     existing = await db.execute(
         select(Application).where(
@@ -238,20 +238,31 @@ async def decide_application(
             "final_body": resumed["email_body"],
         }
 
-    # Route by target type: Email -> Redis SMTP Queue | Portal Link -> PORTAL_READY
+    # Route by target type: Email -> Send immediately via EmailExecutor | Portal Link -> PORTAL_READY
     if target_type == "email":
-        app_row.status = "APPROVED"
-        await db.commit()
-        redis_client.lpush(
-            "approved_applications_queue",
-            json.dumps(
-                {
-                    "application_id": str(app_row.id),
-                    "subject": resumed["email_subject"],
-                    "body": resumed["email_body"],
-                }
-            ),
+        exec_result = await asyncio.to_thread(
+            EmailExecutor().execute,
+            {
+                "apply_target": job.apply_target if job else None,
+                "subject": resumed["email_subject"],
+                "body": resumed["email_body"],
+                "user_id": str(current_user.id),
+            },
         )
+        if exec_result.get("status") == "SENT":
+            app_row.status = "SENT"
+        else:
+            app_row.status = "FAILED"
+        await db.commit()
+        return {
+            "application_id": str(app_row.id),
+            "final_status": app_row.status,
+            "target_type": target_type,
+            "apply_target": job.apply_target if job else None,
+            "final_subject": resumed["email_subject"],
+            "final_body": resumed["email_body"],
+            "delivery_message": exec_result.get("message"),
+        }
     else:
         app_row.status = "PORTAL_READY"
         await db.commit()
@@ -309,5 +320,3 @@ async def launch_portal_assistant(
         "profile": profile.model_dump(),
         **result,
     }
-    
-    
