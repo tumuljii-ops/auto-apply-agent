@@ -1,4 +1,7 @@
 ﻿import asyncio
+import csv
+import hashlib
+import io
 import re
 import uuid
 from urllib.parse import quote_plus
@@ -21,6 +24,19 @@ from app.services.resume_service import extract_text_from_pdf
 
 router = APIRouter(prefix="/jobs", tags=["Jobs Ingestion"])
 EMAIL_SEARCH_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+URL_SEARCH_RE = re.compile(r"https?://[^\s<>\"')]+")
+
+INDIA_TERMS = {
+    "india", "bengaluru", "bangalore", "hyderabad", "pune", "gurgaon", "gurugram",
+    "delhi", "new delhi", "ncr", "noida", "mumbai", "chennai", "kolkata",
+    "ahmedabad", "jaipur", "indore", "chandigarh", "kochi", "coimbatore",
+}
+INTL_TERMS = {
+    "us government", "u.s.", "usa", "united states", "san francisco", "new york",
+    "seattle", "austin", "boston", "washington, dc", "california", "uk",
+    "united kingdom", "london", "germany", "berlin", "europe", "singapore",
+    "dubai", "uae", "canada", "toronto", "australia", "japan", "palantir",
+}
 
 
 class PDFExtractedJob(BaseModel):
@@ -44,6 +60,21 @@ class DiscoverJobsRequest(BaseModel):
     grad_year: str = ""
     custom_query: str | None = None
     location: str = "India"
+
+
+def _matches_strict_location(text: str, location_pref: str) -> bool:
+    loc = (location_pref or "").strip().lower()
+    if not loc or loc == "all":
+        return True
+    hay = (text or "").lower()
+    mentions_india = any(k in hay for k in INDIA_TERMS)
+    mentions_intl = any(k in hay for k in INTL_TERMS) or bool(re.search(r"\b(us|uk|eu)\b", hay))
+
+    if "india" in loc:
+        return mentions_india and not mentions_intl
+    if "remote" in loc:
+        return any(k in hay for k in ("remote", "work from home", "wfh", "anywhere"))
+    return True
 
 
 def _extract_pdf_pages_with_links(file_bytes: bytes) -> list[str]:
@@ -98,10 +129,14 @@ def _extract_pdf_pages_with_links(file_bytes: bytes) -> list[str]:
                             row_uris.append(uri)
                 line_str = " ".join(tokens)
                 plain_emails = EMAIL_SEARCH_RE.findall(line_str)
+                plain_urls = URL_SEARCH_RE.findall(line_str)
                 clean_uris = [u.replace("mailto:", "") for u in row_uris]
                 for em in plain_emails:
                     if em not in clean_uris:
                         clean_uris.insert(0, em)
+                for u in plain_urls:
+                    if u not in clean_uris:
+                        clean_uris.append(u)
                 if clean_uris:
                     line_str = f"{line_str} | Apply Target: {' '.join(clean_uris)}"
                 page_lines.append(line_str)
@@ -137,7 +172,6 @@ def _fast_parse_structured_pdf_pages(pages: list[str]) -> list[PDFExtractedJob]:
             if not targets:
                 continue
 
-            # Prefer direct email if present, else pick the job/portal URL (skip banner/promo links)
             email_target = next((t for t in targets if "@" in t and not t.startswith("http")), None)
             portal_targets = [
                 t for t in targets
@@ -145,9 +179,13 @@ def _fast_parse_structured_pdf_pages(pages: list[str]) -> list[PDFExtractedJob]:
             ]
             chosen_target = email_target or (portal_targets[-1] if portal_targets else targets[0])
 
-            # Clean table artifacts ("Apply →", dates like "16 Nov 2026", domain labels)
             cleaned = re.sub(r"\bApply\s*[-→>]*\b", " ", left_part, flags=re.I)
-            cleaned = re.sub(r"\b\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+20\d{2}\b", " ", cleaned, flags=re.I)
+            cleaned = re.sub(
+                r"\b\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+20\d{2}\b",
+                " ",
+                cleaned,
+                flags=re.I,
+            )
             cleaned = re.sub(
                 r"\b(?:Software engineering|Data & AI|Sales & marketing|Cloud, DevOps & security|Customer success & operations|Finance & accounting|Product & project management|Design|Consulting|HR & talent|Risk & compliance|Internships & freshers|Hardware & core engineering|Other roles)\b",
                 " | ",
@@ -209,6 +247,123 @@ def _extract_jobs_from_single_page(page_text: str) -> list[PDFExtractedJob]:
         except Exception:
             continue
     return []
+
+
+def _resilient_parse_spreadsheet(filename: str, file_bytes: bytes) -> list[NormalizedJob]:
+    """Parses .csv and .xlsx (including embedded cell hyperlinks) cleanly."""
+    rows_data: list[tuple[list[str], str | None]] = []
+    lower = filename.lower()
+
+    if lower.endswith(".csv"):
+        for enc in ("utf-8-sig", "utf-8", "latin-1"):
+            try:
+                text = file_bytes.decode(enc)
+                reader = csv.reader(io.StringIO(text))
+                for r in reader:
+                    cleaned_row = [(c or "").strip() for c in r]
+                    if any(cleaned_row):
+                        rows_data.append((cleaned_row, None))
+                break
+            except Exception:
+                continue
+    else:
+        try:
+            import openpyxl
+            wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
+            for sheet in wb.worksheets:
+                for row in sheet.iter_rows(values_only=False):
+                    cleaned_row: list[str] = []
+                    row_hyperlink: str | None = None
+                    for cell in row:
+                        val = str(cell.value).strip() if cell.value is not None else ""
+                        cleaned_row.append(val)
+                        if cell.hyperlink and cell.hyperlink.target:
+                            hl = str(cell.hyperlink.target).strip().replace("mailto:", "")
+                            if hl.startswith(("http://", "https://")) or "@" in hl:
+                                row_hyperlink = hl
+                    if any(cleaned_row):
+                        rows_data.append((cleaned_row, row_hyperlink))
+        except Exception:
+            try:
+                return ExcelJobAdapter(filename).parse(file_bytes)
+            except Exception:
+                return []
+
+    if not rows_data:
+        return []
+
+    first_row = [h.lower() for h in rows_data[0][0]]
+    has_header = any(
+        k in " ".join(first_row)
+        for k in ("company", "role", "title", "email", "link", "apply", "startup", "position", "organization")
+    )
+    data_rows = rows_data[1:] if has_header else rows_data
+
+    def find_col(keywords: tuple[str, ...]) -> int | None:
+        if not has_header:
+            return None
+        for idx, h in enumerate(first_row):
+            if any(k in h for k in keywords):
+                return idx
+        return None
+
+    c_idx = find_col(("company", "startup", "organization", "org", "firm", "name"))
+    r_idx = find_col(("role", "position", "title", "profile", "job", "opening"))
+    t_idx = find_col(("apply", "link", "url", "email", "mail", "contact", "portal", "form"))
+
+    results: list[NormalizedJob] = []
+    for row, cell_hyperlink in data_rows:
+        joined = " | ".join(c for c in row if c)
+        if not joined:
+            continue
+
+        email_m = EMAIL_SEARCH_RE.search(joined)
+        url_m = URL_SEARCH_RE.search(joined)
+        explicit_target = (
+            row[t_idx].strip()
+            if (t_idx is not None and t_idx < len(row) and row[t_idx].strip())
+            else None
+        )
+        target = (
+            explicit_target
+            if explicit_target and ("@" in explicit_target or explicit_target.startswith("http"))
+            else (
+                cell_hyperlink
+                or (email_m.group(0) if email_m else (url_m.group(0) if url_m else None))
+            )
+        )
+
+        company = (
+            row[c_idx].strip()
+            if (c_idx is not None and c_idx < len(row) and row[c_idx].strip())
+            else (row[0].strip() if row else "Unknown Company")
+        )
+        role = (
+            row[r_idx].strip()
+            if (r_idx is not None and r_idx < len(row) and row[r_idx].strip())
+            else (
+                row[1].strip()
+                if len(row) > 1 and not row[1].startswith("http") and "@" not in row[1]
+                else "Software / AI Role"
+            )
+        )
+
+        if not company or company.lower() in {"company", "startup name", "organization"}:
+            continue
+
+        sig = f"{company.lower()}|{role.lower()}|{(target or joined[:120]).lower()}"
+        jd_hash = hashlib.sha256(sig.encode("utf-8")).hexdigest()
+        results.append(
+            NormalizedJob(
+                jd_hash=jd_hash,
+                company=company[:120],
+                role=role[:160],
+                source_type="uploaded:excel",
+                apply_target=target,
+                raw_jd=joined[:2000],
+            )
+        )
+    return results
 
 
 async def _bulk_store_jobs(
@@ -369,10 +524,14 @@ async def discover_personalized_jobs(req: DiscoverJobsRequest, current_user: Use
         grad_year=req.grad_year,
     )
     batch_items = []
-    for job_data in normalized_jobs[:40]:
+    for job_data in normalized_jobs[:60]:
+        hay = f"{job_data.company} {job_data.role} {job_data.raw_jd}"
+        if not _matches_strict_location(hay, req.location):
+            continue
         quick_parsed = {
             "company": job_data.company,
             "role": job_data.role,
+            "location": req.location,
             "required_skills": [s for s in profile.top_skills if s.lower() in job_data.raw_jd.lower()][:5] or profile.top_skills[:4],
             "summary": job_data.raw_jd[:600],
         }
@@ -407,51 +566,101 @@ async def ingest_excel_or_csv(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Instantly extracts & bulk-imports matching rows from any PDF, Excel, or CSV file."""
+    """Bulletproof extractor for PDF, Excel (.xlsx), and CSV hiring files."""
     if not file.filename:
         raise HTTPException(status_code=400, detail="Missing filename.")
     lower_name = file.filename.lower()
-    if not lower_name.endswith((".pdf", ".xlsx", ".xls", ".csv")):
-        raise HTTPException(status_code=400, detail="Only .pdf, .xlsx, .xls, or .csv files are supported.")
+    if lower_name.endswith(".xls"):
+        raise HTTPException(
+            status_code=400,
+            detail="Legacy .xls format is not supported. Save the file as .xlsx or .csv and upload again.",
+        )
+    if not lower_name.endswith((".pdf", ".xlsx", ".csv")):
+        raise HTTPException(status_code=400, detail="Only .pdf, .xlsx, or .csv files are supported.")
+
     file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(file_bytes) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File exceeds 15 MB limit. Split into smaller sheets.")
+
     kws = [k.strip().lower() for k in custom_keywords.split(",") if k.strip()]
 
     if lower_name.endswith(".pdf"):
         pages = await asyncio.to_thread(_extract_pdf_pages_with_links, file_bytes)
         if not pages:
-            raise HTTPException(status_code=400, detail="Could not extract text from PDF.")
+            raise HTTPException(
+                status_code=400,
+                detail="No readable text found in PDF (it may be a scanned image PDF).",
+            )
 
-        # Fast path (<0.2s): parse structured link tables directly without 13 LLM round-trips
         extracted_items = _fast_parse_structured_pdf_pages(pages)
-        if len(extracted_items) < 3:
-            # Fallback to Gemini only for unstructured PDFs without embedded row links
+        if len(extracted_items) < 2:
             sem = asyncio.Semaphore(4)
+
             async def bounded_extract(p: str):
                 async with sem:
                     return await asyncio.to_thread(_extract_jobs_from_single_page, p)
-            page_batches = await asyncio.gather(*(bounded_extract(p) for p in pages[:15]))
-            extracted_items = [item for batch in page_batches for item in batch]
+
+            try:
+                page_batches = await asyncio.wait_for(
+                    asyncio.gather(*(bounded_extract(p) for p in pages[:8])),
+                    timeout=18.0,
+                )
+                extracted_items = [item for batch in page_batches for item in batch]
+            except Exception:
+                extracted_items = []
+
+        # Deterministic regex rescue if LLM returned 0 rows or timed out
+        if not extracted_items:
+            full_text = "\n".join(pages)
+            for idx, line in enumerate(full_text.splitlines()):
+                em = EMAIL_SEARCH_RE.search(line)
+                um = URL_SEARCH_RE.search(line)
+                target = em.group(0) if em else (um.group(0) if um else None)
+                if target:
+                    label = re.sub(r"https?://\S+|\S+@\S+", "", line).strip(" |-:")
+                    company_guess = label[:60] if label else f"Lead #{idx + 1}"
+                    extracted_items.append(
+                        PDFExtractedJob(
+                            company=company_guess,
+                            role="Software / AI Role",
+                            apply_target=target,
+                            description_summary=line[:300],
+                        )
+                    )
 
         adapter = RawTextJobAdapter()
         batch_items: list[tuple[NormalizedJob, dict]] = []
         for item in extracted_items:
-            if not item.company or item.company.strip().lower() in {"startup name", "company", "get startup bundle for more"}:
+            if not item.company or item.company.strip().lower() in {
+                "startup name",
+                "company",
+                "get startup bundle for more",
+            }:
                 continue
 
-            combined_text = f"{item.role} {item.sector or ''} {item.description_summary} {' '.join(item.required_skills)}".lower()
+            combined_text = (
+                f"{item.company} {item.role} {item.sector or ''} {item.description_summary} "
+                f"{' '.join(item.required_skills)}"
+            ).lower()
             if kws and not any(k in combined_text for k in kws):
                 continue
 
-            if role_level != "experienced" and not matches_candidate_filters(
+            if role_level not in ("all", "experienced") and not matches_candidate_filters(
                 item.role,
                 f"{item.sector or ''} {item.description_summary}",
                 role_level,
                 degree_track,
-                grad_year,
+                "",
             ):
                 continue
 
-            rich_jd = f"Company: {item.company} | Role: {item.role} | Sector: {item.sector or 'N/A'} | Location: {item.location or 'N/A'}\n{item.description_summary}"
+            rich_jd = (
+                f"Company: {item.company} | Role: {item.role} | "
+                f"Sector: {item.sector or 'N/A'} | Location: {item.location or 'N/A'}\n"
+                f"{item.description_summary}"
+            )
             normalized = adapter.parse({
                 "company": item.company.strip(),
                 "role": (item.role or "Software / AI Intern & Outreach").strip(),
@@ -473,16 +682,26 @@ async def ingest_excel_or_csv(
         results = await _bulk_store_jobs(batch_items, db)
         return {"total_processed": len(results), "jobs": results}
 
-    adapter = ExcelJobAdapter(file.filename)
+    parsed_rows = await asyncio.to_thread(_resilient_parse_spreadsheet, file.filename, file_bytes)
+    if not parsed_rows:
+        raise HTTPException(
+            status_code=400,
+            detail="Could not find any company/role rows in this spreadsheet. Check that it is not empty or password-protected.",
+        )
+
     batch_items = []
-    for j in adapter.parse(file_bytes):
+    for j in parsed_rows:
         combined_excel = f"{j.company} {j.role} {j.raw_jd}".lower()
         if kws and not any(k in combined_excel for k in kws):
             continue
-        if role_level != "experienced" and not matches_candidate_filters(j.role, j.raw_jd, role_level, degree_track, grad_year):
+        if role_level not in ("all", "experienced") and not matches_candidate_filters(
+            j.role, j.raw_jd, role_level, degree_track, ""
+        ):
             continue
         j.source_type = "uploaded:excel"
-        batch_items.append((j, {"company": j.company, "role": j.role, "summary": j.raw_jd[:500], "required_skills": []}))
+        batch_items.append(
+            (j, {"company": j.company, "role": j.role, "summary": j.raw_jd[:500], "required_skills": []})
+        )
 
     results = await _bulk_store_jobs(batch_items, db)
     return {"total_processed": len(results), "jobs": results}
@@ -508,17 +727,20 @@ async def list_jobs(
             continue
         if source_group == "uploaded" and is_online:
             continue
+        parsed_json = j.parsed_jd_json or {}
+        summary = parsed_json.get("summary", "")
         if is_online:
-            summary = (j.parsed_jd_json or {}).get("summary", "")
             if not matches_candidate_filters(j.role, summary, role_level, degree_track, grad_year):
                 continue
         out.append({
             "job_id": str(j.id),
             "company": j.company,
             "role": j.role,
+            "location": parsed_json.get("location", ""),
+            "summary": summary,
             "source_type": j.source_type,
             "source_group": "online" if is_online else "uploaded",
             "apply_target": j.apply_target,
-            "required_skills": (j.parsed_jd_json or {}).get("required_skills", []),
+            "required_skills": parsed_json.get("required_skills", []),
         })
     return out
