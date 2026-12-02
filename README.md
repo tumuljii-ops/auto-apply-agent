@@ -44,3 +44,29 @@ Understanding how data moves through **Auto-Apply AI Agent** from onboarding to 
 │  6. Status & Rate  │ ◀─── │  5. Execution Engine │ ◀─────────────────┘
 │  Tracking (Redis)  │      │  SMTP / Form Filler  │  (Human-in-the-Loop Approval)
 └────────────────────┘      └──────────────────────┘
+
+
+auto-apply-agent/
+├── backend/
+│   ├── app/
+│   │   ├── core/          # Security, JWT auth, config & environment settings
+│   │   ├── db/
+│   │   │   ├── models.py  # SQLAlchemy models (Users, Resumes, Jobs, Applications + pgvector)
+│   │   │   └── session.py # AsyncPG database engine & session dependency
+│   │   ├── executors/
+│   │   │   ├── base.py         # Abstract execution interface
+│   │   │   ├── email_sender.py # SMTP / Gmail outreach executor with rate limiting
+│   │   │   └── form_filler.py  # Headless browser form automation executor
+│   │   ├── routers/
+│   │   │   ├── auth.py         # /auth/signup, /auth/login, /auth/me
+│   │   │   ├── resume.py       # /resume upload, status & file retrieval
+│   │   │   ├── jobs.py         # /jobs discovery & matching endpoints
+│   │   │   └── applications.py # /applications tracking & execution triggers
+│   │   └── main.py        # FastAPI app entrypoint, CORS policy & health check
+│   ├── agents/            # CRAG pipeline, prompt templates & LLM orchestration
+│   └── requirements.txt   # Python dependencies
+├── frontend/
+│   ├── src/               # React components, API client & dashboard views
+│   ├── vercel.json        # SPA client-side routing rewrite rules
+│   └── package.json       # Vite + React dependencies
+└── README.md
