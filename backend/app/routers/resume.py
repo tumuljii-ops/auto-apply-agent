@@ -27,8 +27,6 @@ async def get_resume_status(
         .where(ResumeChunk.user_id == current_user.id)
     )
     pdf_path = Path("uploads") / f"resume_{current_user.id}.pdf"
-    if not pdf_path.exists():
-        pdf_path = Path("uploads") / "latest_resume.pdf"
 
     return {
         "has_resume": (count or 0) > 0,
@@ -40,10 +38,9 @@ async def get_resume_status(
 
 @router.get("/file")
 async def get_resume_file(current_user: User = Depends(get_current_user)):
-    for fname in (f"resume_{current_user.id}.pdf", "latest_resume.pdf"):
-        p = Path("uploads") / fname
-        if p.exists():
-            return FileResponse(p, media_type="application/pdf", filename="Resume.pdf")
+    p = Path("uploads") / f"resume_{current_user.id}.pdf"
+    if p.exists():
+        return FileResponse(p, media_type="application/pdf", filename="Resume.pdf")
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
         detail="Resume PDF not found on disk. Re-upload in My Resume.",
@@ -56,19 +53,16 @@ async def upload_resume(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    # 1. Basic validation: sirf PDF allow karo
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Only PDF files are supported.",
         )
 
-    # 2. File ke raw bytes RAM mein read karo & overwrite old PDF on disk
     file_bytes = await file.read()
     upload_dir = Path("uploads")
     upload_dir.mkdir(parents=True, exist_ok=True)
     (upload_dir / f"resume_{current_user.id}.pdf").write_bytes(file_bytes)
-    (upload_dir / "latest_resume.pdf").write_bytes(file_bytes)
 
     raw_text = extract_text_from_pdf(file_bytes)
     if not raw_text.strip():
@@ -77,11 +71,9 @@ async def upload_resume(
             detail="Could not extract text from PDF. Make sure it is not a scanned image.",
         )
 
-    # 3. Hybrid Chunking + Batch Embeddings
     chunks = chunk_text(raw_text)
     vectors = generate_embeddings(chunks)
 
-    # 4. Purane chunks delete karo aur naye chunks bulk-insert karo (Single Transaction)
     await db.execute(delete(ResumeChunk).where(ResumeChunk.user_id == current_user.id))
 
     new_rows = [
@@ -109,7 +101,6 @@ async def search_resume(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Test endpoint: JD ya skill query dekar pgvector HNSW semantic search verify karo."""
     query_vector = generate_embeddings([query])[0]
 
     distance = ResumeChunk.embedding.cosine_distance(query_vector).label("distance")
@@ -140,8 +131,7 @@ async def delete_resume(
 ):
     await db.execute(delete(ResumeChunk).where(ResumeChunk.user_id == current_user.id))
     await db.commit()
-    for fname in (f"resume_{current_user.id}.pdf", "latest_resume.pdf"):
-        p = Path("uploads") / fname
-        if p.exists():
-            p.unlink()
+    p = Path("uploads") / f"resume_{current_user.id}.pdf"
+    if p.exists():
+        p.unlink()
     return {"status": "deleted", "message": "Old resume deleted cleanly."}
