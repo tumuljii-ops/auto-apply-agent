@@ -77,17 +77,112 @@ const ROLE_SYNONYMS = {
   ],
 };
 
-function matchesSemanticJobFilter(job, levelFilter, yearFilter, keywordText) {
-  const haystack = `${job.company || ""} ${job.role || ""} ${(job.required_skills || []).join(" ")}`.toLowerCase();
+const LOCATION_KEYWORDS = {
+  india: [
+    "india",
+    "bengaluru",
+    "bangalore",
+    "hyderabad",
+    "pune",
+    "gurgaon",
+    "gurugram",
+    "delhi",
+    "ncr",
+    "noida",
+    "mumbai",
+    "chennai",
+    "kolkata",
+    "ahmedabad",
+    "jaipur",
+    "indore",
+    "chandigarh",
+  ],
+  ncr: ["gurgaon", "gurugram", "delhi", "new delhi", "ncr", "noida", "greater noida", "faridabad"],
+  south_west_hubs: ["bengaluru", "bangalore", "hyderabad", "pune", "mumbai", "chennai"],
+  remote: ["remote", "work from home", "wfh", "anywhere", "distributed", "virtual"],
+  international: [
+    "usa",
+    "united states",
+    "san francisco",
+    "new york",
+    "seattle",
+    "uk",
+    "united kingdom",
+    "london",
+    "germany",
+    "berlin",
+    "europe",
+    "singapore",
+    "dubai",
+    "uae",
+    "canada",
+    "toronto",
+    "australia",
+    "japan",
+  ],
+};
 
-  // 1. Role Level Semantic Check (handles synonyms across varied PDFs)
+function matchesLocationAndMode(job, locFilter, modeFilter) {
+  const haystack = `${job.company || ""} ${job.role || ""} ${job.location || ""} ${
+    job.summary || ""
+  } ${(job.required_skills || []).join(" ")}`.toLowerCase();
+
+  // 1. Work Mode Check (Remote vs On-site/Hybrid)
+  if (modeFilter === "remote") {
+    const isRemote = LOCATION_KEYWORDS.remote.some((kw) => haystack.includes(kw));
+    if (!isRemote) return false;
+  } else if (modeFilter === "onsite") {
+    const isPureRemote =
+      LOCATION_KEYWORDS.remote.some((kw) => haystack.includes(kw)) &&
+      !/\b(hybrid|on-site|onsite|in-office)\b/.test(haystack);
+    if (isPureRemote) return false;
+  }
+
+  // 2. Country / Region Check
+  if (!locFilter || locFilter === "all") return true;
+
+  if (locFilter === "remote") {
+    return LOCATION_KEYWORDS.remote.some((kw) => haystack.includes(kw));
+  }
+
+  if (locFilter === "international") {
+    const mentionsIntl = LOCATION_KEYWORDS.international.some((kw) => haystack.includes(kw));
+    const mentionsIndia = LOCATION_KEYWORDS.india.some((kw) => haystack.includes(kw));
+    return mentionsIntl && !mentionsIndia;
+  }
+
+  if (locFilter === "india") {
+    // Include jobs explicitly mentioning India/Indian cities, OR jobs with no foreign country tag
+    const mentionsIndia = LOCATION_KEYWORDS.india.some((kw) => haystack.includes(kw));
+    const mentionsIntlOnly =
+      LOCATION_KEYWORDS.international.some((kw) => haystack.includes(kw)) && !mentionsIndia;
+    return !mentionsIntlOnly;
+  }
+
+  const hubKeywords = LOCATION_KEYWORDS[locFilter] || [locFilter.toLowerCase()];
+  return hubKeywords.some((kw) => haystack.includes(kw));
+}
+
+function matchesSemanticJobFilter(
+  job,
+  levelFilter,
+  yearFilter,
+  keywordText,
+  locFilter = "all",
+  modeFilter = "all"
+) {
+  const haystack = `${job.company || ""} ${job.role || ""} ${(job.required_skills || []).join(
+    " "
+  )}`.toLowerCase();
+
+  // 1. Role Level Semantic Check
   if (levelFilter && levelFilter !== "all") {
     const synonyms = ROLE_SYNONYMS[levelFilter] || [levelFilter.toLowerCase()];
     const hasMatch = synonyms.some((syn) => haystack.includes(syn));
-    // If filtering for fresher/internship, exclude obvious senior/VP/director roles
-    const isSeniorTitle = /\b(senior|sr\.?|lead|principal|staff|director|vp|vice president|head of|manager|architect)\b/i.test(
-      job.role || ""
-    );
+    const isSeniorTitle =
+      /\b(senior|sr\.?|lead|principal|staff|director|vp|vice president|head of|manager|architect)\b/i.test(
+        job.role || ""
+      );
     if (levelFilter === "internship" && !hasMatch) return false;
     if (levelFilter === "fresher" && isSeniorTitle && !hasMatch) return false;
     if (levelFilter === "experienced" && !hasMatch) return false;
@@ -106,7 +201,10 @@ function matchesSemanticJobFilter(job, levelFilter, yearFilter, keywordText) {
     }
   }
 
-  // 3. Multi-Keyword / Synonym Search (comma-separated OR matching)
+  // 3. Location & Work Mode Check
+  if (!matchesLocationAndMode(job, locFilter, modeFilter)) return false;
+
+  // 4. Multi-Keyword / Synonym Search (comma-separated OR matching)
   const rawKeywords = (keywordText || "")
     .split(",")
     .map((k) => k.trim().toLowerCase())
@@ -142,21 +240,23 @@ export default function App() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
 
-  // Granular student eligibility filters (for Online Search)
+  // Granular student eligibility & India/Remote location filters (for Online Search)
   const [roleLevel, setRoleLevel] = useState("internship");
   const [degreeTrack, setDegreeTrack] = useState("btech");
   const [gradYear, setGradYear] = useState("");
+  const [locationFilter, setLocationFilter] = useState("india");
+  const [workMode, setWorkMode] = useState("all");
   const [discoverQuery, setDiscoverQuery] = useState("");
   const [discovering, setDiscovering] = useState(false);
 
-  // Independent Upload / Sheet Filters (so seniors, juniors, or anyone can customize per PDF/CSV)
+  // Independent Upload / Sheet Filters
   const [uploadRoleLevel, setUploadRoleLevel] = useState("all");
   const [uploadGradYear, setUploadGradYear] = useState("");
+  const [uploadLocation, setUploadLocation] = useState("all");
   const [uploadKeywords, setUploadKeywords] = useState("");
 
   // Navigation tabs: "online" | "uploaded" | "applications" | "resume"
   const [activeTab, setActiveTab] = useState("online");
-  // Autopilot ON by default for hands-free sending (toggle to Review Mode anytime)
   const [autopilot, setAutopilot] = useState(true);
   const [jobs, setJobs] = useState([]);
   const [applications, setApplications] = useState([]);
@@ -265,7 +365,7 @@ export default function App() {
     if (!resumeUploaded || !resumeFileReady) {
       notify(
         "error",
-        "Upload your PDF resume in 'My Resume' first so worker.py & portal autofill can attach Resume.pdf!"
+        "Upload your PDF resume in 'My Resume' first so outgoing emails & forms attach Resume.pdf!"
       );
       setActiveTab("resume");
       return false;
@@ -286,18 +386,31 @@ export default function App() {
     }
   }
 
+  function resolveSearchLocationParam() {
+    if (locationFilter === "remote" || workMode === "remote") return "Remote";
+    if (locationFilter === "ncr") return "Gurgaon OR Noida OR Delhi";
+    if (locationFilter === "south_west_hubs") return "Bengaluru OR Hyderabad OR Pune";
+    if (locationFilter === "international") return "Remote OR United States OR Europe OR Singapore";
+    if (locationFilter === "all") return "";
+    return "India";
+  }
+
   async function handleDiscoverJobs() {
     if (discovering || loadingId) return;
     setDiscovering(true);
     try {
+      const extraModeTerm =
+        workMode === "remote" && locationFilter !== "remote" ? "remote" : "";
+      const combinedQuery = [discoverQuery.trim(), extraModeTerm].filter(Boolean).join(" ");
+
       const data = await apiFetch("/jobs/discover", {
         method: "POST",
         body: JSON.stringify({
           role_level: roleLevel,
           degree_track: degreeTrack,
           grad_year: gradYear,
-          custom_query: discoverQuery.trim() || null,
-          location: "India",
+          custom_query: combinedQuery || null,
+          location: resolveSearchLocationParam() || "India",
         }),
       });
       await refreshData();
@@ -421,7 +534,7 @@ export default function App() {
 
     setLoadingId("autopilot-batch");
     let doneCount = 0;
-    let emailQueuedCount = 0;
+    let emailSentCount = 0;
     let portalReadyCount = 0;
     const nextCache = { ...draftCache };
     const CONCURRENCY = 5;
@@ -451,7 +564,7 @@ export default function App() {
                     edited_body: appendGithubLink(started.draft?.email_body),
                   }),
                 });
-                if (dec.target_type === "email") emailQueuedCount += 1;
+                if (dec.target_type === "email") emailSentCount += 1;
                 else portalReadyCount += 1;
               }
             }
@@ -478,7 +591,7 @@ export default function App() {
       notify(
         "success",
         autopilot
-          ? `Moved ${doneCount} jobs to Applied & Ready: ${emailQueuedCount} email(s) queued to worker.py + ${portalReadyCount} portal link(s) ready!`
+          ? `Processed ${doneCount} jobs: ${emailSentCount} email(s) dispatched + ${portalReadyCount} portal link(s) ready!`
           : `Moved ${doneCount} job(s) to Applied & Ready for review.`
       );
       setActiveTab("applications");
@@ -523,7 +636,6 @@ export default function App() {
     try {
       const form = new FormData();
       form.append("file", file);
-      // Send the user's chosen Sheet-specific filters (not hardcoded to a single batch/level)
       const q = new URLSearchParams({
         role_level: uploadRoleLevel,
         degree_track: "all",
@@ -630,7 +742,7 @@ export default function App() {
       }
 
       if (autopilot) {
-        await apiFetch(`/applications/${res.application_id}/decision`, {
+        const dec = await apiFetch(`/applications/${res.application_id}/decision`, {
           method: "POST",
           body: JSON.stringify({
             approved: true,
@@ -640,8 +752,8 @@ export default function App() {
         });
         await refreshData();
         notify(
-          "success",
-          `Queued email for ${job.company} & moved to Applied & Ready!`
+          dec.final_status === "FAILED" ? "error" : "success",
+          dec.delivery_message || `Email sent for ${job.company} & moved to Applied & Ready!`
         );
       } else {
         openReviewModal(
@@ -692,7 +804,10 @@ export default function App() {
       } else if (res.target_type === "portal" && res.apply_target) {
         await handleLaunchPortal(res.application_id, res.apply_target);
       } else {
-        notify("success", "Approved & queued for Gmail SMTP dispatch (with Resume.pdf attached)!");
+        notify(
+          res.final_status === "FAILED" ? "error" : "success",
+          res.delivery_message || "Email sent with Resume.pdf attached!"
+        );
       }
       if (res.final_status) setActiveTab("applications");
     } catch (err) {
@@ -771,12 +886,21 @@ export default function App() {
 
   // Exclude already-applied jobs so they live exclusively in "Applied & Ready"
   const appByJobId = Object.fromEntries(applications.map((a) => [a.job_id, a]));
-  const onlineJobs = jobs.filter((j) => j.source_group === "online" && !appByJobId[j.job_id]);
-  const rawUploadedJobs = jobs.filter((j) => j.source_group !== "online" && !appByJobId[j.job_id]);
+  const rawOnlineJobs = jobs.filter((j) => j.source_group === "online" && !appByJobId[j.job_id]);
+  const onlineJobs = rawOnlineJobs.filter((j) =>
+    matchesLocationAndMode(j, locationFilter, workMode)
+  );
 
-  // Apply live semantic synonym filtering on Uploaded Sheets & JDs so any user can slice by role/year/keywords
+  const rawUploadedJobs = jobs.filter((j) => j.source_group !== "online" && !appByJobId[j.job_id]);
   const uploadedJobs = rawUploadedJobs.filter((j) =>
-    matchesSemanticJobFilter(j, uploadRoleLevel, uploadGradYear, uploadKeywords)
+    matchesSemanticJobFilter(
+      j,
+      uploadRoleLevel,
+      uploadGradYear,
+      uploadKeywords,
+      uploadLocation,
+      "all"
+    )
   );
 
   const visibleJobs = activeTab === "online" ? onlineJobs : uploadedJobs;
@@ -1017,10 +1141,34 @@ export default function App() {
           </div>
         </div>
 
-        {/* Online Search Eligibility Filter Bar */}
+        {/* Online Search Eligibility & Location Filter Bar */}
         {activeTab === "online" && (
-          <div className="flex flex-wrap items-center gap-3 mb-6 p-3 bg-white rounded-2xl border border-slate-200/80 shadow-2xs">
+          <div className="flex flex-wrap items-center gap-2.5 mb-6 p-3 bg-white rounded-2xl border border-slate-200/80 shadow-2xs">
             <span className="text-xs font-semibold text-slate-500 px-1">ONLINE FILTERS:</span>
+
+            <select
+              value={locationFilter}
+              onChange={(e) => setLocationFilter(e.target.value)}
+              className="px-3 py-1.5 rounded-xl border border-teal-200 text-xs font-semibold text-teal-800 bg-teal-50/70 cursor-pointer"
+            >
+              <option value="india">India (All Cities)</option>
+              <option value="remote">Global Remote (Anywhere)</option>
+              <option value="south_west_hubs">Bengaluru / Hyd / Pune</option>
+              <option value="ncr">Delhi NCR (Gurgaon / Noida)</option>
+              <option value="international">Outside India (US / EU / SG)</option>
+              <option value="all">All Locations</option>
+            </select>
+
+            <select
+              value={workMode}
+              onChange={(e) => setWorkMode(e.target.value)}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-slate-50 cursor-pointer"
+            >
+              <option value="all">All Work Modes</option>
+              <option value="remote">Remote / WFH Only</option>
+              <option value="onsite">On-Site / Hybrid</option>
+            </select>
+
             <select
               value={roleLevel}
               onChange={(e) => setRoleLevel(e.target.value)}
@@ -1191,11 +1339,11 @@ export default function App() {
               <div className="text-center py-16 bg-white/70 border border-dashed border-slate-300 rounded-2xl">
                 <Globe className="h-8 w-8 text-slate-400 mx-auto mb-3" />
                 <p className="text-sm text-slate-600 font-medium mb-1">
-                  No new unapplied online jobs right now
+                  No new unapplied online jobs match your current location/filter
                 </p>
                 <p className="text-xs text-slate-500">
-                  Click <strong>Search Online for My Resume</strong> to discover fresh roles, or check{" "}
-                  <strong>Applied & Ready ({applications.length})</strong> for jobs you already processed.
+                  Try switching Location to <strong>All Locations</strong> or click{" "}
+                  <strong>Search Online for My Resume</strong> to discover fresh roles.
                 </p>
               </div>
             ) : (
@@ -1216,28 +1364,40 @@ export default function App() {
                     Bulk Upload Any Hiring PDF / Excel / CSV
                   </h2>
                   <p className="text-xs text-slate-500 mt-1">
-                    Works with any column layout or row count. Choose your own role level, batch,
-                    or keywords below—matches synonyms automatically (e.g. Intern / Trainee, SDE-1 /
-                    Entry Level / Grad, Senior / Lead).
+                    Works with any column layout or row count. Filter by Role Level, Batch,
+                    Location (India / Remote / Outside India), or Keywords.
                   </p>
                 </div>
 
-                {/* User-Customizable Sheet Extraction Filters (Works for Juniors, Seniors, or All) */}
+                {/* User-Customizable Sheet Extraction Filters */}
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5">
                   <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 uppercase tracking-wider">
                     <Filter className="h-3.5 w-3.5 text-teal-600" />
                     Your Custom Filter Preferences (Applied to Upload & Results)
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <select
                       value={uploadRoleLevel}
                       onChange={(e) => setUploadRoleLevel(e.target.value)}
                       className="px-3 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 bg-white cursor-pointer"
                     >
-                      <option value="all">All Role Levels (Extract Everything)</option>
-                      <option value="internship">Internships / Trainee / Summer / Winter</option>
-                      <option value="fresher">Fresher / Entry-Level / SDE-1 / Grad</option>
-                      <option value="experienced">Experienced / Senior / SDE-2 / Lead</option>
+                      <option value="all">All Role Levels</option>
+                      <option value="internship">Internships / Trainee</option>
+                      <option value="fresher">Fresher / SDE-1</option>
+                      <option value="experienced">Experienced / Senior</option>
+                    </select>
+
+                    <select
+                      value={uploadLocation}
+                      onChange={(e) => setUploadLocation(e.target.value)}
+                      className="px-3 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 bg-white cursor-pointer"
+                    >
+                      <option value="all">All Locations</option>
+                      <option value="india">India</option>
+                      <option value="remote">Remote / WFH</option>
+                      <option value="ncr">Delhi NCR</option>
+                      <option value="south_west_hubs">BLR / HYD / Pune</option>
+                      <option value="international">Outside India</option>
                     </select>
 
                     <select
@@ -1245,7 +1405,7 @@ export default function App() {
                       onChange={(e) => setUploadGradYear(e.target.value)}
                       className="px-3 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 bg-white cursor-pointer"
                     >
-                      <option value="">Any Batch / Passing Year</option>
+                      <option value="">Any Batch Year</option>
                       <option value="2025">2025 Batch</option>
                       <option value="2026">2026 Batch</option>
                       <option value="2027">2027 Batch</option>
@@ -1347,11 +1507,15 @@ export default function App() {
                     Matching Roles From Your Files ({uploadedJobs.length} shown of{" "}
                     {rawUploadedJobs.length} unapplied)
                   </h3>
-                  {(uploadRoleLevel !== "all" || uploadGradYear || uploadKeywords) && (
+                  {(uploadRoleLevel !== "all" ||
+                    uploadLocation !== "all" ||
+                    uploadGradYear ||
+                    uploadKeywords) && (
                     <button
                       type="button"
                       onClick={() => {
                         setUploadRoleLevel("all");
+                        setUploadLocation("all");
                         setUploadGradYear("");
                         setUploadKeywords("");
                       }}
@@ -1366,8 +1530,8 @@ export default function App() {
                   <div className="text-center py-10 bg-white border border-dashed border-slate-300 rounded-2xl">
                     <p className="text-xs text-slate-600">
                       No imported jobs match your current sheet filter above. Try switching{" "}
-                      <strong>Role Level</strong> to <strong>All Role Levels</strong> or clearing
-                      keywords.
+                      <strong>Role Level</strong> or <strong>Location</strong> to{" "}
+                      <strong>All</strong>.
                     </p>
                   </div>
                 ) : (
@@ -1473,7 +1637,11 @@ export default function App() {
                             </button>
                           ) : (
                             <span className="text-xs text-slate-400">
-                              {app.status === "SENT" ? "Delivered" : "Run worker.py"}
+                              {app.status === "SENT"
+                                ? "Sent via Email ✓"
+                                : app.status === "FAILED"
+                                ? "Check Email Config"
+                                : "Run worker.py"}
                             </span>
                           )}
                         </td>
@@ -1493,7 +1661,7 @@ export default function App() {
               <h2 className="text-lg font-semibold text-slate-800">Your Resume Profile</h2>
               <p className="text-xs text-slate-500 mt-1 leading-relaxed">
                 Upload your resume PDF once. Both Online Search, Uploaded Sheet matching, and
-                outgoing Gmail attachments automatically use your latest uploaded PDF.
+                outgoing email attachments automatically use your latest uploaded PDF.
               </p>
             </div>
 
@@ -1620,7 +1788,7 @@ export default function App() {
                     </div>
                     <div className="text-[11px] text-slate-500">
                       {resumeFileReady
-                        ? "Verified on disk — will attach to this Gmail message"
+                        ? "Verified on disk — will attach to this email"
                         : "Upload your resume PDF in My Resume before approving"}
                     </div>
                   </div>
