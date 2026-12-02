@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <style>
+    body { font-family: system-ui, sans-serif; width: 280px; padding: 14px; margin: 0; color: #1e293b; }
+    h3 { margin: 0 0 8px; font-size: 14px; color: #0f766e; }
+    input { width: 100%; box-sizing: border-box; padding: 7px 9px; margin-bottom: 8px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 12px; }
+    button { width: 100%; padding: 8px; border: none; border-radius: 8px; background: #0d9488; color: white; font-weight: 600; font-size: 12px; cursor: pointer; margin-bottom: 6px; }
+    button:hover { background: #0f766e; }
+    #status { font-size: 11px; color: #475569; margin-top: 6px; line-height: 1.4; }
+  </style>
+</head>
+<body>
+  <h3>Auto-Apply AI Auto-Fill</h3>
+  <input id="apiUrl" placeholder="Backend URL (https://...onrender.com)" />
+  <input id="email" type="email" placeholder="Your Auto-Apply Email" />
+  <input id="password" type="password" placeholder="Password" />
+  <button id="syncBtn">1. Sync Profile & Resume.pdf</button>
+  <button id="fillBtn" style="background:#0284c7;">2. Auto-Fill Current Page Now</button>
+  <div id="status">Sync once to cache your profile & PDF locally in Chrome.</div>
+  <script src="popup.js"></script>
+</body>
+</html>

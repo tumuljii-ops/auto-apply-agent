@@ -87,6 +87,7 @@ const LOCATION_KEYWORDS = {
     "gurgaon",
     "gurugram",
     "delhi",
+    "new delhi",
     "ncr",
     "noida",
     "mumbai",
@@ -96,16 +97,25 @@ const LOCATION_KEYWORDS = {
     "jaipur",
     "indore",
     "chandigarh",
+    "kochi",
+    "thiruvananthapuram",
+    "coimbatore",
   ],
   ncr: ["gurgaon", "gurugram", "delhi", "new delhi", "ncr", "noida", "greater noida", "faridabad"],
   south_west_hubs: ["bengaluru", "bangalore", "hyderabad", "pune", "mumbai", "chennai"],
   remote: ["remote", "work from home", "wfh", "anywhere", "distributed", "virtual"],
   international: [
+    "us government",
+    "u.s.",
     "usa",
     "united states",
     "san francisco",
     "new york",
     "seattle",
+    "austin",
+    "boston",
+    "washington, dc",
+    "california",
     "uk",
     "united kingdom",
     "london",
@@ -119,6 +129,7 @@ const LOCATION_KEYWORDS = {
     "toronto",
     "australia",
     "japan",
+    "palantir",
   ],
 };
 
@@ -138,7 +149,7 @@ function matchesLocationAndMode(job, locFilter, modeFilter) {
     if (isPureRemote) return false;
   }
 
-  // 2. Country / Region Check
+  // 2. Country / Region Check (Strict matching)
   if (!locFilter || locFilter === "all") return true;
 
   if (locFilter === "remote") {
@@ -146,16 +157,19 @@ function matchesLocationAndMode(job, locFilter, modeFilter) {
   }
 
   if (locFilter === "international") {
-    const mentionsIntl = LOCATION_KEYWORDS.international.some((kw) => haystack.includes(kw));
+    const mentionsIntl =
+      LOCATION_KEYWORDS.international.some((kw) => haystack.includes(kw)) ||
+      /\b(us|uk|eu)\b/.test(haystack);
     const mentionsIndia = LOCATION_KEYWORDS.india.some((kw) => haystack.includes(kw));
     return mentionsIntl && !mentionsIndia;
   }
 
   if (locFilter === "india") {
     const mentionsIndia = LOCATION_KEYWORDS.india.some((kw) => haystack.includes(kw));
-    const mentionsIntlOnly =
-      LOCATION_KEYWORDS.international.some((kw) => haystack.includes(kw)) && !mentionsIndia;
-    return !mentionsIntlOnly;
+    const mentionsIntl =
+      LOCATION_KEYWORDS.international.some((kw) => haystack.includes(kw)) ||
+      /\b(us|uk|eu)\b/.test(haystack);
+    return mentionsIndia && !mentionsIntl;
   }
 
   const hubKeywords = LOCATION_KEYWORDS[locFilter] || [locFilter.toLowerCase()];
@@ -375,7 +389,7 @@ export default function App() {
     if (!resumeUploaded || !resumeFileReady) {
       notify(
         "error",
-        "Upload your PDF resume in 'My Resume' first so outgoing emails & forms attach Resume.pdf!"
+        "Upload your PDF resume in 'My Resume' first so outgoing emails attach Resume.pdf!"
       );
       setActiveTab("resume");
       return false;
@@ -457,10 +471,6 @@ export default function App() {
 
   async function handleLaunchPortal(applicationId, applyUrl) {
     setLoadingId(`portal-${applicationId}`);
-    const pitchText = draftCache[applicationId]?.email_body || "";
-    if (pitchText && navigator.clipboard) {
-      navigator.clipboard.writeText(pitchText).catch(() => {});
-    }
     try {
       const res = await apiFetch(`/applications/${applicationId}/launch-portal`, {
         method: "POST",
@@ -468,15 +478,15 @@ export default function App() {
       if (res.launched) {
         notify(
           "success",
-          "Chrome opened with Auto-Apply AI helper! Verify fields and click Submit."
+          "Chrome opened with Auto-Apply AI helper & Resume.pdf attached! Verify fields and click Submit."
         );
       } else {
         window.open(applyUrl, "_blank", "noopener,noreferrer");
-        notify("success", "Opened portal link in new tab (pitch copied to clipboard)!");
+        notify("success", "Opened application portal in new tab!");
       }
     } catch {
       window.open(applyUrl, "_blank", "noopener,noreferrer");
-      notify("success", "Opened portal link in new tab!");
+      notify("success", "Opened application portal in new tab!");
     } finally {
       setLoadingId(null);
     }
@@ -496,7 +506,7 @@ export default function App() {
     }
     setBatchProgress(null);
     setPortalQueueRunning(false);
-    notify("success", `Finished launching all ${portalApps.length} portal/form applications!`);
+    notify("success", `Finished opening all ${portalApps.length} portal links!`);
   }
 
   async function handleAuth(e) {
@@ -540,7 +550,9 @@ export default function App() {
       notify("error", "No jobs with apply links or emails found in this filtered list.");
       return;
     }
-    if (autopilot && !ensureResumeReadyForAutopilot()) return;
+
+    const hasEmailJobs = actionable.some((j) => !j.apply_target.startsWith("http"));
+    if (autopilot && hasEmailJobs && !ensureResumeReadyForAutopilot()) return;
 
     setLoadingId("autopilot-batch");
     let doneCount = 0;
@@ -562,29 +574,27 @@ export default function App() {
               nextCache[started.application_id] = started.draft;
             }
 
-            if (autopilot) {
-              if (started.target_type === "portal" || started.status === "PORTAL_READY") {
-                portalReadyCount += 1;
-              } else {
-                const dec = await apiFetch(`/applications/${started.application_id}/decision`, {
-                  method: "POST",
-                  body: JSON.stringify({
-                    approved: true,
-                    edited_subject:
-                      started.draft?.email_subject ||
-                      `Application: ${job.role} — ${job.company}`,
-                    edited_body: ensurePitchBody(
-                      started.draft?.email_body,
-                      job.company,
-                      job.role,
-                      user?.email
-                    ),
-                    user_email: user?.email || null,
-                  }),
-                });
-                if (dec.target_type === "email") emailSentCount += 1;
-                else portalReadyCount += 1;
-              }
+            if (started.target_type === "portal" || started.status === "PORTAL_READY") {
+              portalReadyCount += 1;
+            } else if (autopilot) {
+              const dec = await apiFetch(`/applications/${started.application_id}/decision`, {
+                method: "POST",
+                body: JSON.stringify({
+                  approved: true,
+                  edited_subject:
+                    started.draft?.email_subject ||
+                    `Application: ${job.role} — ${job.company}`,
+                  edited_body: ensurePitchBody(
+                    started.draft?.email_body,
+                    job.company,
+                    job.role,
+                    user?.email
+                  ),
+                  user_email: user?.email || null,
+                }),
+              });
+              if (dec.target_type === "email") emailSentCount += 1;
+              else portalReadyCount += 1;
             }
             doneCount += 1;
           } catch {
@@ -612,7 +622,7 @@ export default function App() {
           ? `Processed ${doneCount} jobs: ${emailSentCount} email(s) dispatched (BCC to ${
               user?.email || "your Gmail"
             }) + ${portalReadyCount} portal link(s) ready!`
-          : `Moved ${doneCount} job(s) to Applied & Ready for review.`
+          : `Moved ${doneCount} job(s) to Applied & Ready.`
       );
       setActiveTab("applications");
     }
@@ -702,7 +712,7 @@ export default function App() {
       localStorage.setItem("aa_resume_name", file.name);
       notify(
         "success",
-        "Latest resume saved! All future emails & portal forms will automatically attach this PDF."
+        "Latest resume saved! All future emails will automatically attach this PDF."
       );
     } catch (err) {
       notify("error", err.message);
@@ -746,7 +756,8 @@ export default function App() {
   }
 
   async function handleSingleJobAction(job) {
-    if (autopilot && !ensureResumeReadyForAutopilot()) return;
+    const isPortal = job.apply_target?.startsWith("http");
+    if (!isPortal && autopilot && !ensureResumeReadyForAutopilot()) return;
 
     setLoadingId(job.job_id);
     try {
@@ -754,15 +765,17 @@ export default function App() {
         method: "POST",
         body: JSON.stringify({ job_id: job.job_id }),
       });
-      if (res.draft) {
-        const nextCache = { ...draftCache, [res.application_id]: res.draft };
-        saveDraftCache(nextCache);
-      }
 
-      if (res.target_type === "portal" || res.status === "PORTAL_READY") {
+      // Portal links: open immediately with zero pitch or cover-note generation
+      if (isPortal || res.target_type === "portal" || res.status === "PORTAL_READY") {
         await refreshData();
         await handleLaunchPortal(res.application_id, res.apply_target || job.apply_target);
         return;
+      }
+
+      if (res.draft) {
+        const nextCache = { ...draftCache, [res.application_id]: res.draft };
+        saveDraftCache(nextCache);
       }
 
       if (autopilot) {
@@ -1039,7 +1052,7 @@ export default function App() {
               {loadingId === job.job_id ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Agent Working...
+                  {isUrl ? "Opening Portal..." : "Agent Working..."}
                 </>
               ) : isUrl ? (
                 <>
@@ -1134,7 +1147,7 @@ export default function App() {
           <div className="mb-6 p-4 rounded-2xl bg-teal-50/80 border border-teal-200/80 flex flex-wrap items-center justify-between gap-4">
             <div className="text-sm text-teal-900">
               <strong>Step 1:</strong> Upload your PDF resume so the agent knows your real
-              projects and attaches <code>Resume.pdf</code> to every outgoing email & portal form.
+              projects and attaches <code>Resume.pdf</code> to every outgoing email.
             </div>
             <button
               onClick={() => setActiveTab("resume")}
@@ -1518,7 +1531,7 @@ export default function App() {
                 />
                 <textarea
                   rows={5}
-                  placeholder="Optional: Paste job description (if left blank, AI writes pitch from Role + your Resume)..."
+                  placeholder="Optional: Paste job description (if left blank for email, AI writes pitch from Role + Resume)..."
                   value={rawJd}
                   onChange={(e) => setRawJd(e.target.value)}
                   className="w-full rounded-xl bg-slate-50/70 border border-slate-200 p-2.5 text-xs"
@@ -1770,13 +1783,13 @@ export default function App() {
         )}
       </main>
 
-      {/* Review Modal */}
+      {/* Review Modal (Email Outreach Only) */}
       {reviewItem && (
         <div className="fixed inset-0 bg-slate-900/30 backdrop-blur-xs z-50 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-xl">
             <div className="p-6 border-b border-slate-100 flex items-center justify-between">
               <div>
-                <h3 className="font-semibold text-lg text-slate-800">Review Outreach Draft</h3>
+                <h3 className="font-semibold text-lg text-slate-800">Review Email Draft</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {reviewItem.company} — {reviewItem.role}
                 </p>
@@ -1800,7 +1813,7 @@ export default function App() {
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                  Tailored Pitch / Cover Note
+                  Tailored Pitch
                 </label>
                 <textarea
                   rows={10}
@@ -1872,7 +1885,7 @@ export default function App() {
                 ) : (
                   <Send className="h-4 w-4" />
                 )}
-                Approve & Proceed
+                Approve & Send Email
               </button>
             </div>
           </div>

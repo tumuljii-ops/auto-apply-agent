@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Auto-Apply AI Form & Resume Filler",
+  "version": "1.0.0",
+  "description": "Auto-fills job portals and attaches your Resume.pdf from Auto-Apply AI.",
+  "permissions": ["storage", "activeTab", "scripting"],
+  "host_permissions": [
+    "https://*.onrender.com/*",
+    "https://auto-apply-agent-silk.vercel.app/*",
+    "http://localhost:8000/*",
+    "<all_urls>"
+  ],
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

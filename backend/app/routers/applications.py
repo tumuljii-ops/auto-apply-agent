@@ -119,6 +119,31 @@ async def start_application(
             detail="No apply link or HR email is attached to this job yet. Click 'Find Link' or re-upload the PDF.",
         )
 
+    app_id = uuid.uuid4()
+    thread_id = f"app-{app_id}"
+    idempotency_key = f"{effective_user_id}:{req.job_id}"
+
+    # Fast-path for portal links: never generate an email pitch or cover note
+    if target_type == "portal":
+        app_row = Application(
+            id=app_id,
+            user_id=effective_user_id,
+            job_id=req.job_id,
+            idempotency_key=idempotency_key,
+            thread_id=thread_id,
+            status="PORTAL_READY",
+        )
+        db.add(app_row)
+        await db.commit()
+        await db.refresh(app_row)
+        return {
+            "application_id": str(app_row.id),
+            "status": "PORTAL_READY",
+            "target_type": "portal",
+            "apply_target": job.apply_target,
+            "draft": None,
+        }
+
     chunks_result = await db.execute(
         select(ResumeChunk.chunk_text).where(ResumeChunk.user_id == effective_user_id)
     )
@@ -128,10 +153,6 @@ async def start_application(
             status_code=400,
             detail="No resume chunks found. Upload your PDF resume first.",
         )
-
-    app_id = uuid.uuid4()
-    thread_id = f"app-{app_id}"
-    idempotency_key = f"{effective_user_id}:{req.job_id}"
 
     app_row = Application(
         id=app_id,
@@ -299,6 +320,12 @@ async def launch_portal_assistant(
             status_code=400, detail="No valid portal URL for this application."
         )
 
+    if not _is_local_request(request):
+        return {
+            "apply_target": job.apply_target,
+            "launched": False,
+        }
+
     chunks_res = await db.execute(
         select(ResumeChunk.chunk_text).where(ResumeChunk.user_id == current_user.id)
     )
@@ -307,17 +334,12 @@ async def launch_portal_assistant(
         extract_candidate_profile, chunks, current_user.email
     )
 
-    cover_note = (
-        f"Hi {job.company} team, I am applying for the {job.role} position. "
-        f"My background in {', '.join((job.parsed_jd_json or {}).get('required_skills', [])[:4]) or 'Software & AI Engineering'} "
-        "closely aligns with this role."
-    )
     result = await launch_playwright_autofill(
         job.apply_target,
         profile,
-        cover_note,
+        "",
         user_id=str(current_user.id),
-        is_local_client=_is_local_request(request),
+        is_local_client=True,
     )
     return {
         "apply_target": job.apply_target,
