@@ -1,7 +1,9 @@
 import base64
 import os
+from pathlib import Path
 import httpx
 from dotenv import load_dotenv
+from sqlalchemy import create_engine, text
 from app.executors.base import BaseExecutor, check_daily_limit
 
 load_dotenv()
@@ -10,6 +12,34 @@ BREVO_API_KEY = os.getenv("BREVO_API_KEY", "")
 SENDER_EMAIL = os.getenv("SMTP_USER") or os.getenv("GMAIL_USER", "")
 DEFAULT_SENDER_NAME = os.getenv("SENDER_NAME", "Tumul Singh")
 GITHUB_URL = "https://github.com/tumuljii-ops"
+
+
+def _load_resume_bytes_from_db(user_id) -> tuple[bytes | None, str | None]:
+    """Fetches resume_pdf bytes from PostgreSQL and restores uploads/resume_{user_id}.pdf if missing on disk."""
+    db_url = os.getenv("DATABASE_URL", "")
+    if not db_url or user_id is None:
+        return None, None
+    sync_url = (
+        db_url.replace("postgresql+asyncpg://", "postgresql://")
+        .replace("postgres://", "postgresql://")
+    )
+    try:
+        engine = create_engine(sync_url)
+        with engine.connect() as conn:
+            row = conn.execute(
+                text("SELECT resume_pdf, resume_filename FROM users WHERE id::text = :uid"),
+                {"uid": str(user_id)},
+            ).fetchone()
+        engine.dispose()
+        if row and row[0]:
+            pdf_bytes = bytes(row[0])
+            filename = row[1] or "Resume.pdf"
+            Path("uploads").mkdir(parents=True, exist_ok=True)
+            Path(f"uploads/resume_{user_id}.pdf").write_bytes(pdf_bytes)
+            return pdf_bytes, filename
+    except Exception as exc:
+        print(f"[WARNING] DB resume lookup failed for user_id={user_id}: {exc}")
+    return None, None
 
 
 class EmailExecutor(BaseExecutor):
@@ -75,7 +105,7 @@ class EmailExecutor(BaseExecutor):
                 "textContent": full_body,
             }
 
-            # Attach the specific user's uploaded resume PDF as base64
+            # Attach the specific user's uploaded resume PDF (disk first, PostgreSQL fallback)
             candidate_paths = []
             if user_id is not None:
                 candidate_paths.extend([
@@ -83,12 +113,21 @@ class EmailExecutor(BaseExecutor):
                     f"backend/uploads/resume_{user_id}.pdf",
                 ])
 
+            pdf_bytes = None
+            attachment_name = "Resume.pdf"
             attached_path = next((p for p in candidate_paths if os.path.exists(p)), None)
             if attached_path:
                 with open(attached_path, "rb") as f:
-                    encoded_pdf = base64.b64encode(f.read()).decode("utf-8")
+                    pdf_bytes = f.read()
+            else:
+                pdf_bytes, db_filename = _load_resume_bytes_from_db(user_id)
+                if db_filename:
+                    attachment_name = db_filename
+
+            if pdf_bytes:
+                encoded_pdf = base64.b64encode(pdf_bytes).decode("utf-8")
                 payload["attachment"] = [
-                    {"content": encoded_pdf, "name": "Resume.pdf"}
+                    {"content": encoded_pdf, "name": attachment_name}
                 ]
             else:
                 print(f"[WARNING] Resume PDF not found for user_id={user_id}. Sending without attachment.")
