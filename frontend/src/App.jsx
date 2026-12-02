@@ -152,7 +152,6 @@ function matchesLocationAndMode(job, locFilter, modeFilter) {
   }
 
   if (locFilter === "india") {
-    // Include jobs explicitly mentioning India/Indian cities, OR jobs with no foreign country tag
     const mentionsIndia = LOCATION_KEYWORDS.india.some((kw) => haystack.includes(kw));
     const mentionsIntlOnly =
       LOCATION_KEYWORDS.international.some((kw) => haystack.includes(kw)) && !mentionsIndia;
@@ -602,13 +601,17 @@ export default function App() {
     e.preventDefault();
     setLoadingId("ingest-text");
     try {
+      const cleanCompany = company.trim() || "Unknown";
+      const cleanRole = role.trim() || "Software / AI Intern";
+      const fallbackJd = `Role: ${cleanRole} at ${cleanCompany}. Focus on the candidate's core projects and technical skills from their resume relevant to ${cleanRole}.`;
+
       const res = await apiFetch("/jobs/ingest/text", {
         method: "POST",
         body: JSON.stringify({
-          company: company || "Unknown",
-          role: role || "Software / AI Intern",
-          apply_target: applyTarget || null,
-          raw_jd: rawJd,
+          company: cleanCompany,
+          role: cleanRole,
+          apply_target: applyTarget.trim() || null,
+          raw_jd: rawJd.trim() || fallbackJd,
         }),
       });
       setCompany("");
@@ -1478,9 +1481,8 @@ export default function App() {
                   className="w-full rounded-xl bg-slate-50/70 border border-slate-200 px-3 py-2 text-xs"
                 />
                 <textarea
-                  required
                   rows={5}
-                  placeholder="Paste the job description here..."
+                  placeholder="Optional: Paste job description (if left blank, AI writes pitch from Role + your Resume)..."
                   value={rawJd}
                   onChange={(e) => setRawJd(e.target.value)}
                   className="w-full rounded-xl bg-slate-50/70 border border-slate-200 p-2.5 text-xs"
