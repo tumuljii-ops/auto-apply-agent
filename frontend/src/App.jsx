@@ -683,8 +683,10 @@ export default function App() {
       await refreshData();
       setActiveTab("uploaded");
       notify(
-        "success",
-        `Extracted ${res.total_processed} matching role(s) from ${file.name}! Refine further below or Apply to All.`
+        res.total_processed > 0 ? "success" : "error",
+        res.total_processed > 0
+          ? `Extracted ${res.total_processed} matching role(s) from ${file.name}!`
+          : `0 new roles matched your filters from ${file.name} (reset filters to All or click Clear All if re-uploading).`
       );
     } catch (err) {
       notify("error", err.message);
@@ -1487,12 +1489,12 @@ export default function App() {
                   <span className="text-sm font-medium text-slate-700">
                     {loadingId === "ingest-file"
                       ? "Extracting rows & hyperlinks in parallel..."
-                      : "Choose PDF, Excel, or CSV File"}
+                      : "Choose PDF, Excel (.xlsx), or CSV File"}
                   </span>
-                  <span className="text-xs text-slate-400 mt-1">Supports .pdf, .xlsx, .xls, .csv</span>
+                  <span className="text-xs text-slate-400 mt-1">Supports .pdf, .xlsx, .csv</span>
                   <input
                     type="file"
-                    accept=".pdf,.xlsx,.xls,.csv"
+                    accept=".pdf,.xlsx,.csv"
                     disabled={loadingId === "ingest-file"}
                     onChange={handleIngestFile}
                     className="hidden"
