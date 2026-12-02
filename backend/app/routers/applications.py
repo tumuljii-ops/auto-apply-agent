@@ -59,6 +59,7 @@ class DecisionRequest(BaseModel):
     approved: bool
     edited_subject: str | None = None
     edited_body: str | None = None
+    user_email: str | None = None
 
 
 @router.get("/")
@@ -244,9 +245,12 @@ async def decide_application(
             EmailExecutor().execute,
             {
                 "apply_target": job.apply_target if job else None,
+                "company": job.company if job else None,
+                "role": job.role if job else None,
                 "subject": resumed["email_subject"],
                 "body": resumed["email_body"],
                 "user_id": str(current_user.id),
+                "user_email": req.user_email or current_user.email,
             },
         )
         if exec_result.get("status") == "SENT":
