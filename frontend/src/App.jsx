@@ -16,7 +16,6 @@ import {
   Search,
   Send,
   Sparkles,
-  Square,
   Trash2,
   Upload,
   XCircle,
@@ -315,12 +314,11 @@ export default function App() {
   // UI feedback & batch progress
   const [loadingId, setLoadingId] = useState(null);
   const [batchProgress, setBatchProgress] = useState(null);
-  const [portalQueueRunning, setPortalQueueRunning] = useState(false);
   const [banner, setBanner] = useState(null);
 
   const notify = (type, message) => {
     setBanner({ type, message });
-    setTimeout(() => setBanner(null), 6500);
+    setTimeout(() => setBanner(null), 7000);
   };
 
   const saveDraftCache = (next) => {
@@ -482,27 +480,24 @@ export default function App() {
         );
       } else {
         window.open(applyUrl, "_blank", "noopener,noreferrer");
-        notify("success", "Opened application portal in new tab!");
+        notify("success", "Opened application portal in new tab — extension will auto-fill!");
       }
     } catch {
       window.open(applyUrl, "_blank", "noopener,noreferrer");
-      notify("success", "Opened application portal in new tab!");
+      notify("success", "Opened application portal in new tab — extension will auto-fill!");
     } finally {
       setLoadingId(null);
     }
   }
 
   function handleRunPortalQueue(portalApps) {
-    if (!portalApps.length || portalQueueRunning) return;
-    setPortalQueueRunning(true);
-    const batch = portalApps.slice(0, 5);
-    batch.forEach((app) => {
-      window.open(app.apply_target, "_blank", "noopener,noreferrer");
-    });
-    setPortalQueueRunning(false);
+    if (!portalApps.length) return;
     notify(
       "success",
-      `Opened ${batch.length} portal tab(s) — your Chrome extension will auto-fill each tab! (If Chrome blocked extra tabs, click 'Always allow pop-ups' in the address bar once.)`
+      `Click the Auto-Apply AI extension icon in your Chrome toolbar → '2. Open Next 5 Portals (Background)' to open and auto-fill ${Math.min(
+        5,
+        portalApps.length
+      )} tabs quietly without pop-up blocks!`
     );
   }
 
@@ -618,7 +613,7 @@ export default function App() {
         autopilot
           ? `Processed ${doneCount} jobs: ${emailSentCount} email(s) dispatched (BCC to ${
               user?.email || "your Gmail"
-            }) + ${portalReadyCount} portal link(s) ready!`
+            }) + ${portalReadyCount} portal link(s) queued! Open your Chrome extension → '2. Open Next 5 Portals (Background)'.`
           : `Moved ${doneCount} job(s) to Applied & Ready.`
       );
       setActiveTab("applications");
@@ -711,7 +706,7 @@ export default function App() {
       localStorage.setItem("aa_resume_name", file.name);
       notify(
         "success",
-        "Latest resume saved! All future emails will automatically attach this PDF."
+        "Latest resume saved permanently! All future emails & extension syncs will automatically use this PDF."
       );
     } catch (err) {
       notify("error", err.message);
@@ -765,7 +760,7 @@ export default function App() {
         body: JSON.stringify({ job_id: job.job_id }),
       });
 
-      // Portal links: open immediately with zero pitch or cover-note generation
+      // Portal links: open immediately in a single user-clicked tab
       if (isPortal || res.target_type === "portal" || res.status === "PORTAL_READY") {
         await refreshData();
         await handleLaunchPortal(res.application_id, res.apply_target || job.apply_target);
@@ -1327,18 +1322,9 @@ export default function App() {
             {activeTab === "applications" && portalReadyApps.length > 0 && (
               <button
                 onClick={() => handleRunPortalQueue(portalReadyApps)}
-                disabled={portalQueueRunning}
                 className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer"
               >
-                {portalQueueRunning ? (
-                  <>
-                    <Square className="h-3.5 w-3.5" /> Opening Portals...
-                  </>
-                ) : (
-                  <>
-                    <Play className="h-3.5 w-3.5" /> Open Next {Math.min(5, portalReadyApps.length)} Portals ({portalReadyApps.length} total)
-                  </>
-                )}
+                <Play className="h-3.5 w-3.5" /> How to Auto-Fill {portalReadyApps.length} Portals
               </button>
             )}
 
@@ -1596,111 +1582,124 @@ export default function App() {
 
         {/* ---------------- TAB 3: APPLIED & READY TRACKER ---------------- */}
         {activeTab === "applications" && (
-          <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden shadow-2xs">
-            {applications.length === 0 ? (
-              <div className="text-center py-16">
-                <p className="text-sm text-slate-500">
-                  No applied or queued jobs yet. Apply from <strong>Online Search</strong> or{" "}
-                  <strong>Uploaded Sheets</strong>.
-                </p>
+          <div className="space-y-4">
+            {portalReadyApps.length > 0 && (
+              <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 text-xs text-sky-900 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <strong>Tip for Portals:</strong> Click the{" "}
+                  <strong>Auto-Apply AI Form & Resume Filler</strong> icon in your Chrome toolbar →{" "}
+                  <strong>2. Open Next 5 Portals (Background)</strong> to open 5 tabs quietly in
+                  the background with zero pop-up blocks.
+                </span>
               </div>
-            ) : (
-              <table className="w-full text-left text-sm">
-                <thead className="bg-slate-50 border-b border-slate-200/80 text-xs text-slate-500 uppercase">
-                  <tr>
-                    <th className="px-5 py-3.5 font-medium">Company & Role</th>
-                    <th className="px-5 py-3.5 font-medium">Target Email / Link</th>
-                    <th className="px-5 py-3.5 font-medium">Status</th>
-                    <th className="px-5 py-3.5 font-medium text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {applications.map((app) => {
-                    const isUrl = app.apply_target?.startsWith("http");
-                    return (
-                      <tr key={app.application_id} className="hover:bg-slate-50/70">
-                        <td className="px-5 py-4">
-                          <div className="font-medium text-slate-800">{app.company}</div>
-                          <div className="text-xs text-slate-500">{app.role}</div>
-                        </td>
-                        <td className="px-5 py-4 text-xs text-slate-500 max-w-xs truncate">
-                          {app.apply_target ? (
-                            isUrl ? (
-                              <a
-                                href={app.apply_target}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-sky-700 hover:underline"
-                              >
-                                <ExternalLink className="h-3 w-3 shrink-0" />
-                                <span className="truncate">{app.apply_target}</span>
-                              </a>
-                            ) : (
-                              app.apply_target
-                            )
-                          ) : (
-                            "—"
-                          )}
-                        </td>
-                        <td className="px-5 py-4">
-                          <span
-                            className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-medium ${
-                              app.status === "SENT" || app.status === "APPROVED"
-                                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                                : app.status === "PORTAL_READY"
-                                ? "bg-sky-50 text-sky-700 border border-sky-200"
-                                : app.status === "REJECTED" || app.status === "FAILED"
-                                ? "bg-rose-50 text-rose-700 border border-rose-200"
-                                : "bg-amber-50 text-amber-700 border border-amber-200"
-                            }`}
-                          >
-                            {app.status === "APPROVED"
-                              ? "QUEUED FOR WORKER.PY"
-                              : app.status === "PENDING_APPROVAL"
-                              ? "NEEDS REVIEW"
-                              : app.status}
-                          </span>
-                        </td>
-                        <td className="px-5 py-4 text-right">
-                          {app.status === "PENDING_APPROVAL" ? (
-                            <button
-                              onClick={() =>
-                                openReviewModal(
-                                  app.application_id,
-                                  app.company,
-                                  app.role,
-                                  app.apply_target
-                                )
-                              }
-                              className="px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium cursor-pointer"
-                            >
-                              Review & Send
-                            </button>
-                          ) : isUrl ? (
-                            <button
-                              onClick={() =>
-                                handleLaunchPortal(app.application_id, app.apply_target)
-                              }
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium cursor-pointer"
-                            >
-                              Open & Auto-Fill ↗
-                            </button>
-                          ) : (
-                            <span className="text-xs text-slate-400">
-                              {app.status === "SENT"
-                                ? "Sent via Email ✓"
-                                : app.status === "FAILED"
-                                ? "Check Email Config"
-                                : "Run worker.py"}
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
             )}
+
+            <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden shadow-2xs">
+              {applications.length === 0 ? (
+                <div className="text-center py-16">
+                  <p className="text-sm text-slate-500">
+                    No applied or queued jobs yet. Apply from <strong>Online Search</strong> or{" "}
+                    <strong>Uploaded Sheets</strong>.
+                  </p>
+                </div>
+              ) : (
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-50 border-b border-slate-200/80 text-xs text-slate-500 uppercase">
+                    <tr>
+                      <th className="px-5 py-3.5 font-medium">Company & Role</th>
+                      <th className="px-5 py-3.5 font-medium">Target Email / Link</th>
+                      <th className="px-5 py-3.5 font-medium">Status</th>
+                      <th className="px-5 py-3.5 font-medium text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {applications.map((app) => {
+                      const isUrl = app.apply_target?.startsWith("http");
+                      return (
+                        <tr key={app.application_id} className="hover:bg-slate-50/70">
+                          <td className="px-5 py-4">
+                            <div className="font-medium text-slate-800">{app.company}</div>
+                            <div className="text-xs text-slate-500">{app.role}</div>
+                          </td>
+                          <td className="px-5 py-4 text-xs text-slate-500 max-w-xs truncate">
+                            {app.apply_target ? (
+                              isUrl ? (
+                                <a
+                                  href={app.apply_target}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 text-sky-700 hover:underline"
+                                >
+                                  <ExternalLink className="h-3 w-3 shrink-0" />
+                                  <span className="truncate">{app.apply_target}</span>
+                                </a>
+                              ) : (
+                                app.apply_target
+                              )
+                            ) : (
+                              "—"
+                            )}
+                          </td>
+                          <td className="px-5 py-4">
+                            <span
+                              className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-medium ${
+                                app.status === "SENT" || app.status === "APPROVED"
+                                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                  : app.status === "PORTAL_READY"
+                                  ? "bg-sky-50 text-sky-700 border border-sky-200"
+                                  : app.status === "REJECTED" || app.status === "FAILED"
+                                  ? "bg-rose-50 text-rose-700 border border-rose-200"
+                                  : "bg-amber-50 text-amber-700 border border-amber-200"
+                              }`}
+                            >
+                              {app.status === "APPROVED"
+                                ? "QUEUED FOR WORKER.PY"
+                                : app.status === "PENDING_APPROVAL"
+                                ? "NEEDS REVIEW"
+                                : app.status}
+                            </span>
+                          </td>
+                          <td className="px-5 py-4 text-right">
+                            {app.status === "PENDING_APPROVAL" ? (
+                              <button
+                                onClick={() =>
+                                  openReviewModal(
+                                    app.application_id,
+                                    app.company,
+                                    app.role,
+                                    app.apply_target
+                                  )
+                                }
+                                className="px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium cursor-pointer"
+                              >
+                                Review & Send
+                              </button>
+                            ) : isUrl ? (
+                              <button
+                                onClick={() =>
+                                  handleLaunchPortal(app.application_id, app.apply_target)
+                                }
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium cursor-pointer"
+                              >
+                                Open & Auto-Fill ↗
+                              </button>
+                            ) : (
+                              <span className="text-xs text-slate-400">
+                                {app.status === "SENT"
+                                  ? "Sent via Email ✓"
+                                  : app.status === "FAILED"
+                                  ? "Check Email Config"
+                                  : "Run worker.py"}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
           </div>
         )}
 
@@ -1710,8 +1709,9 @@ export default function App() {
             <div>
               <h2 className="text-lg font-semibold text-slate-800">Your Resume Profile</h2>
               <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                Upload your resume PDF once. Both Online Search, Uploaded Sheet matching, and
-                outgoing email attachments automatically use your latest uploaded PDF.
+                Upload your resume PDF once. It is stored permanently in the database and used for
+                Online Search, Uploaded Sheet matching, email attachments, and Chrome extension
+                auto-fill.
               </p>
             </div>
 
@@ -1744,8 +1744,8 @@ export default function App() {
                   <div>
                     <div className="text-xs font-semibold text-emerald-800">
                       {resumeFileReady
-                        ? "Resume Active & Attached to Outreach"
-                        : "Re-upload PDF to Save Attachment on Disk"}
+                        ? "Resume Active & Saved Permanently"
+                        : "Re-upload PDF to Save Attachment"}
                     </div>
                     {resumeFileName && (
                       <div className="text-[11px] text-emerald-700">{resumeFileName}</div>
@@ -1838,7 +1838,7 @@ export default function App() {
                     </div>
                     <div className="text-[11px] text-slate-500">
                       {resumeFileReady
-                        ? "Verified on disk — will attach to this email"
+                        ? "Verified — will attach to this email"
                         : "Upload your resume PDF in My Resume before approving"}
                     </div>
                   </div>

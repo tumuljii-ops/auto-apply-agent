@@ -28,7 +28,6 @@ document.getElementById("syncBtn").addEventListener("click", async () => {
     if (!loginRes.ok) throw new Error(loginData.detail || "Login failed");
     const token = loginData.access_token;
 
-    // Fetch structured profile + resume PDF bytes
     const [profRes, pdfRes] = await Promise.all([
       fetch(`${apiUrl}/resume/profile`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
       fetch(`${apiUrl}/resume/file`, { headers: { Authorization: `Bearer ${token}` } }),
@@ -36,7 +35,7 @@ document.getElementById("syncBtn").addEventListener("click", async () => {
 
     const profile = profRes && profRes.ok
       ? await profRes.json()
-      : { full_name: email.split("@")[0].replace(/[._-]+/g, " "), email, github: "https://github.com/tumuljii-ops" };
+      : { full_name: email.split("@")[0].replace(/[._-]+/g, " "), email };
 
     let pdfBase64 = null;
     if (pdfRes && pdfRes.ok) {
@@ -47,10 +46,39 @@ document.getElementById("syncBtn").addEventListener("click", async () => {
       pdfBase64 = btoa(binary);
     }
 
-    await chrome.storage.local.set({ apiUrl, email, profile, pdfBase64 });
+    await chrome.storage.local.set({ apiUrl, email, token, profile, pdfBase64 });
     statusEl.textContent = pdfBase64
       ? `Ready! Synced ${profile.email} + Resume.pdf.`
-      : `Synced ${profile.email} (upload PDF in My Resume tab to attach automatically).`;
+      : `Synced ${profile.email} (upload PDF in My Resume tab first).`;
+  } catch (err) {
+    statusEl.textContent = `Error: ${err.message}`;
+  }
+});
+
+document.getElementById("queueBtn").addEventListener("click", async () => {
+  const { apiUrl, token } = await chrome.storage.local.get(["apiUrl", "token"]);
+  if (!apiUrl || !token) {
+    statusEl.textContent = "Click '1. Sync Profile & Resume.pdf' first.";
+    return;
+  }
+  statusEl.textContent = "Loading queued portals...";
+  try {
+    const res = await fetch(`${apiUrl}/applications/`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const apps = await res.json();
+    const portals = apps.filter(
+      (a) => a.status === "PORTAL_READY" && a.apply_target?.startsWith("http")
+    );
+    const batch = portals.slice(0, 5);
+    if (!batch.length) {
+      statusEl.textContent = "No queued portal links found.";
+      return;
+    }
+    for (const app of batch) {
+      chrome.tabs.create({ url: app.apply_target, active: false });
+    }
+    statusEl.textContent = `Opened ${batch.length} tab(s) quietly in background & auto-filled!`;
   } catch (err) {
     statusEl.textContent = `Error: ${err.message}`;
   }
