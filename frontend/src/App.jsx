@@ -492,21 +492,18 @@ export default function App() {
     }
   }
 
-  async function handleRunPortalQueue(portalApps) {
+  function handleRunPortalQueue(portalApps) {
     if (!portalApps.length || portalQueueRunning) return;
     setPortalQueueRunning(true);
-    let idx = 0;
-    for (const app of portalApps) {
-      idx += 1;
-      setBatchProgress({ done: idx, total: portalApps.length, label: `Portal: ${app.company}` });
-      await handleLaunchPortal(app.application_id, app.apply_target);
-      if (idx < portalApps.length) {
-        await new Promise((r) => setTimeout(r, 15000));
-      }
-    }
-    setBatchProgress(null);
+    const batch = portalApps.slice(0, 5);
+    batch.forEach((app) => {
+      window.open(app.apply_target, "_blank", "noopener,noreferrer");
+    });
     setPortalQueueRunning(false);
-    notify("success", `Finished opening all ${portalApps.length} portal links!`);
+    notify(
+      "success",
+      `Opened ${batch.length} portal tab(s) — your Chrome extension will auto-fill each tab! (If Chrome blocked extra tabs, click 'Always allow pop-ups' in the address bar once.)`
+    );
   }
 
   async function handleAuth(e) {
@@ -1335,11 +1332,11 @@ export default function App() {
               >
                 {portalQueueRunning ? (
                   <>
-                    <Square className="h-3.5 w-3.5" /> Running Auto-Fill Queue...
+                    <Square className="h-3.5 w-3.5" /> Opening Portals...
                   </>
                 ) : (
                   <>
-                    <Play className="h-3.5 w-3.5" /> Auto-Fill All Portals ({portalReadyApps.length})
+                    <Play className="h-3.5 w-3.5" /> Open Next {Math.min(5, portalReadyApps.length)} Portals ({portalReadyApps.length} total)
                   </>
                 )}
               </button>

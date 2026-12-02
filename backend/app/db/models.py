@@ -6,6 +6,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Index,
+    LargeBinary,
     String,
     Text,
 )
@@ -22,6 +23,8 @@ class User(Base):
     password_hash = Column(String(255), nullable=False)
     gmail_oauth_token = Column(Text, nullable=True)  # Baad mein Gmail API ke liye
     byok_api_key = Column(Text, nullable=True)       # Friends apni API key daal sakein
+    resume_pdf = Column(LargeBinary, nullable=True)
+    resume_filename = Column(String(255), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 

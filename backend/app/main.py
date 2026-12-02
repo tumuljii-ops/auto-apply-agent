@@ -1,15 +1,29 @@
+from contextlib import asynccontextmanager
 from pathlib import Path
 from dotenv import load_dotenv
+
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from app.routers import applications, auth, jobs, resume
-
-from dotenv import load_dotenv
-
 load_dotenv()
 
-app = FastAPI(title="Auto-Apply AI Agent API", version="0.1.0")
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+
+from app.db.models import Base
+from app.db.session import engine
+from app.routers import applications, auth, jobs, resume
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS resume_pdf BYTEA;"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS resume_filename VARCHAR(255);"))
+    yield
+
+
+app = FastAPI(title="Auto-Apply AI Agent API", version="0.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
