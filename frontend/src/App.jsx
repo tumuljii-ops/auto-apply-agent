@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Briefcase,
   CheckCircle2,
@@ -17,6 +17,7 @@ import {
   Search,
   Send,
   Sparkles,
+  Square,
   Trash2,
   Upload,
   XCircle,
@@ -302,6 +303,8 @@ export default function App() {
 
   const [loadingId, setLoadingId] = useState(null);
   const [batchProgress, setBatchProgress] = useState(null);
+  const [stoppingBatch, setStoppingBatch] = useState(false);
+  const stopBatchRef = useRef(false);
   const [banner, setBanner] = useState(null);
 
   const notify = (type, message) => {
@@ -524,6 +527,11 @@ export default function App() {
     setResumeFileName("");
   }
 
+  function handleStopBatch() {
+    stopBatchRef.current = true;
+    setStoppingBatch(true);
+  }
+
   async function runAgentOnJobs(targetJobs) {
     const actionable = targetJobs.filter((j) => Boolean(j.apply_target));
     if (!actionable.length) {
@@ -534,7 +542,15 @@ export default function App() {
     const hasEmailJobs = actionable.some((j) => !j.apply_target.startsWith("http"));
     if (autopilot && hasEmailJobs && !ensureResumeReadyForAutopilot()) return;
 
+    stopBatchRef.current = false;
+    setStoppingBatch(false);
     setLoadingId("autopilot-batch");
+    setBatchProgress({
+      done: 0,
+      total: actionable.length,
+      label: "Processing & moving jobs to Applied & Ready",
+    });
+
     let doneCount = 0;
     let emailSentCount = 0;
     let portalReadyCount = 0;
@@ -542,9 +558,12 @@ export default function App() {
     const CONCURRENCY = 5;
 
     for (let i = 0; i < actionable.length; i += CONCURRENCY) {
+      if (stopBatchRef.current) break;
+
       const chunk = actionable.slice(i, i + CONCURRENCY);
       await Promise.all(
         chunk.map(async (job) => {
+          if (stopBatchRef.current) return;
           try {
             const started = await apiFetch("/applications/start", {
               method: "POST",
@@ -592,19 +611,22 @@ export default function App() {
       await refreshData();
     }
 
+    const wasStopped = stopBatchRef.current;
+    stopBatchRef.current = false;
+    setStoppingBatch(false);
     setBatchProgress(null);
     setLoadingId(null);
 
     if (doneCount > 0) {
       notify(
         "success",
-        autopilot
-          ? `Processed ${doneCount} jobs: ${emailSentCount} email(s) dispatched (BCC to ${
-              user?.email || "your Gmail"
-            }) + ${portalReadyCount} portal link(s) queued! Open your Chrome extension → '2. Open Next 5 Portals (Background)'.`
-          : `Moved ${doneCount} job(s) to Applied & Ready.`
+        `${wasStopped ? "Stopped early! " : ""}Processed ${doneCount} job(s): ${emailSentCount} email(s) dispatched (BCC to ${
+          user?.email || "your Gmail"
+        }) + ${portalReadyCount} portal link(s) queued! Open your Chrome extension → '2. Open Next 5 Portals (Background)'.`
       );
       setActiveTab("applications");
+    } else if (wasStopped) {
+      notify("success", "Batch apply stopped.");
     }
   }
 
@@ -1112,21 +1134,32 @@ export default function App() {
         )}
 
         {batchProgress && (
-          <div className="mb-6 p-4 rounded-2xl bg-sky-50 border border-sky-200 flex items-center justify-between gap-4">
+          <div className="mb-6 p-4 rounded-2xl bg-sky-50 border border-sky-200 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3 text-sm text-sky-900">
               <Loader2 className="h-4 w-4 animate-spin text-sky-600 shrink-0" />
               <span>
                 <strong>
                   {batchProgress.label}: {batchProgress.done} / {batchProgress.total}
                 </strong>{" "}
-                — live progress updating automatically...
+                — {stoppingBatch ? "stopping after current chunk..." : "live progress updating automatically..."}
               </span>
             </div>
-            <div className="w-40 h-2 bg-sky-200 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-sky-600 transition-all"
-                style={{ width: `${Math.round((batchProgress.done / batchProgress.total) * 100)}%` }}
-              />
+            <div className="flex items-center gap-3">
+              <div className="w-36 h-2 bg-sky-200 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-sky-600 transition-all"
+                  style={{ width: `${Math.round((batchProgress.done / batchProgress.total) * 100)}%` }}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleStopBatch}
+                disabled={stoppingBatch}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer shrink-0"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                {stoppingBatch ? "Stopping..." : "Stop Applying"}
+              </button>
             </div>
           </div>
         )}
@@ -1294,20 +1327,34 @@ export default function App() {
 
           <div className="flex items-center gap-2">
             {(activeTab === "online" || activeTab === "uploaded") && unappliedVisible.length > 0 && (
-              <button
-                onClick={() => runAgentOnJobs(unappliedVisible)}
-                disabled={loadingId === "autopilot-batch"}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer"
-              >
-                {loadingId === "autopilot-batch" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Zap className="h-3.5 w-3.5" />
+              <>
+                <button
+                  onClick={() => runAgentOnJobs(unappliedVisible)}
+                  disabled={loadingId === "autopilot-batch"}
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer"
+                >
+                  {loadingId === "autopilot-batch" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Zap className="h-3.5 w-3.5" />
+                  )}
+                  {batchProgress
+                    ? `Processing ${batchProgress.done}/${batchProgress.total}...`
+                    : `Apply to All ${activeTab === "online" ? "Online" : "Uploaded"} (${unappliedVisible.length})`}
+                </button>
+
+                {loadingId === "autopilot-batch" && (
+                  <button
+                    type="button"
+                    onClick={handleStopBatch}
+                    disabled={stoppingBatch}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <Square className="h-3 w-3 fill-current" />
+                    {stoppingBatch ? "Stopping..." : "Stop"}
+                  </button>
                 )}
-                {batchProgress
-                  ? `Processing ${batchProgress.done}/${batchProgress.total}...`
-                  : `Apply to All ${activeTab === "online" ? "Online" : "Uploaded"} (${unappliedVisible.length})`}
-              </button>
+              </>
             )}
 
             {activeTab === "applications" && portalReadyApps.length > 0 && (
@@ -1621,7 +1668,7 @@ export default function App() {
                                 app.apply_target
                               )
                             ) : (
-                              ">—"
+                              "—"
                             )}
                           </td>
                           <td className="px-5 py-4">
