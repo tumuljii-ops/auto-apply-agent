@@ -3,6 +3,7 @@ import {
   Briefcase,
   CheckCircle2,
   Clock,
+  Download,
   ExternalLink,
   FileSpreadsheet,
   FileText,
@@ -137,7 +138,6 @@ function matchesLocationAndMode(job, locFilter, modeFilter) {
     job.summary || ""
   } ${(job.required_skills || []).join(" ")}`.toLowerCase();
 
-  // 1. Work Mode Check (Remote vs On-site/Hybrid)
   if (modeFilter === "remote") {
     const isRemote = LOCATION_KEYWORDS.remote.some((kw) => haystack.includes(kw));
     if (!isRemote) return false;
@@ -148,7 +148,6 @@ function matchesLocationAndMode(job, locFilter, modeFilter) {
     if (isPureRemote) return false;
   }
 
-  // 2. Country / Region Check (Strict matching)
   if (!locFilter || locFilter === "all") return true;
 
   if (locFilter === "remote") {
@@ -187,7 +186,6 @@ function matchesSemanticJobFilter(
     " "
   )}`.toLowerCase();
 
-  // 1. Role Level Semantic Check
   if (levelFilter && levelFilter !== "all") {
     const synonyms = ROLE_SYNONYMS[levelFilter] || [levelFilter.toLowerCase()];
     const hasMatch = synonyms.some((syn) => haystack.includes(syn));
@@ -200,7 +198,6 @@ function matchesSemanticJobFilter(
     if (levelFilter === "experienced" && !hasMatch) return false;
   }
 
-  // 2. Batch / Graduation Year Check
   if (yearFilter) {
     const cleanYear = yearFilter.replace(/[^0-9]/g, "");
     if (cleanYear) {
@@ -213,10 +210,8 @@ function matchesSemanticJobFilter(
     }
   }
 
-  // 3. Location & Work Mode Check
   if (!matchesLocationAndMode(job, locFilter, modeFilter)) return false;
 
-  // 4. Multi-Keyword / Synonym Search (comma-separated OR matching)
   const rawKeywords = (keywordText || "")
     .split(",")
     .map((k) => k.trim().toLowerCase())
@@ -263,7 +258,6 @@ export default function App() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
 
-  // Granular student eligibility & India/Remote location filters (for Online Search)
   const [roleLevel, setRoleLevel] = useState("internship");
   const [degreeTrack, setDegreeTrack] = useState("btech");
   const [gradYear, setGradYear] = useState("");
@@ -272,13 +266,11 @@ export default function App() {
   const [discoverQuery, setDiscoverQuery] = useState("");
   const [discovering, setDiscovering] = useState(false);
 
-  // Independent Upload / Sheet Filters
   const [uploadRoleLevel, setUploadRoleLevel] = useState("all");
   const [uploadGradYear, setUploadGradYear] = useState("");
   const [uploadLocation, setUploadLocation] = useState("all");
   const [uploadKeywords, setUploadKeywords] = useState("");
 
-  // Navigation tabs: "online" | "uploaded" | "applications" | "resume"
   const [activeTab, setActiveTab] = useState("online");
   const [autopilot, setAutopilot] = useState(true);
   const [jobs, setJobs] = useState([]);
@@ -291,13 +283,11 @@ export default function App() {
     }
   });
 
-  // Manual JD form state
   const [company, setCompany] = useState("");
   const [role, setRole] = useState("");
   const [applyTarget, setApplyTarget] = useState("");
   const [rawJd, setRawJd] = useState("");
 
-  // Resume state
   const [resumeUploaded, setResumeUploaded] = useState(
     () => localStorage.getItem("aa_resume_ready") === "true"
   );
@@ -306,12 +296,10 @@ export default function App() {
   );
   const [resumeFileReady, setResumeFileReady] = useState(false);
 
-  // Review Modal state
   const [reviewItem, setReviewItem] = useState(null);
   const [editSubject, setEditSubject] = useState("");
   const [editBody, setEditBody] = useState("");
 
-  // UI feedback & batch progress
   const [loadingId, setLoadingId] = useState(null);
   const [batchProgress, setBatchProgress] = useState(null);
   const [banner, setBanner] = useState(null);
@@ -590,7 +578,7 @@ export default function App() {
             }
             doneCount += 1;
           } catch {
-            // Skip individual failures and keep batch moving
+            // Skip individual failures
           }
         })
       );
@@ -760,7 +748,6 @@ export default function App() {
         body: JSON.stringify({ job_id: job.job_id }),
       });
 
-      // Portal links: open immediately in a single user-clicked tab
       if (isPortal || res.target_type === "portal" || res.status === "PORTAL_READY") {
         await refreshData();
         await handleLaunchPortal(res.application_id, res.apply_target || job.apply_target);
@@ -930,7 +917,6 @@ export default function App() {
     );
   }
 
-  // Exclude already-applied jobs so they live exclusively in "Applied & Ready"
   const appByJobId = Object.fromEntries(applications.map((a) => [a.job_id, a]));
   const rawOnlineJobs = jobs.filter((j) => j.source_group === "online" && !appByJobId[j.job_id]);
   const onlineJobs = rawOnlineJobs.filter((j) =>
@@ -1077,7 +1063,15 @@ export default function App() {
             <span className="font-semibold tracking-tight text-slate-800">Auto-Apply AI</span>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
+            <a
+              href="/extension.zip"
+              download="auto-apply-extension.zip"
+              className="flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full border bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100 transition cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" /> Download Extension
+            </a>
+
             <button
               onClick={() => setAutopilot(!autopilot)}
               className={`flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full border transition cursor-pointer ${
@@ -1152,7 +1146,6 @@ export default function App() {
           </div>
         )}
 
-        {/* KPI Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
           <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-2xs">
             <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
@@ -1187,7 +1180,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Online Search Eligibility & Location Filter Bar */}
         {activeTab === "online" && (
           <div className="flex flex-wrap items-center gap-2.5 mb-6 p-3 bg-white rounded-2xl border border-slate-200/80 shadow-2xs">
             <span className="text-xs font-semibold text-slate-500 px-1">ONLINE FILTERS:</span>
@@ -1265,7 +1257,6 @@ export default function App() {
           </div>
         )}
 
-        {/* 4 Completely Separated Tabs */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 pb-4 mb-6">
           <div className="flex flex-wrap gap-2">
             {[
@@ -1340,7 +1331,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* ---------------- TAB 1: ONLINE SEARCH & RESULTS ONLY ---------------- */}
         {activeTab === "online" && (
           <div className="space-y-6">
             <div className="p-4 bg-white rounded-2xl border border-slate-200/80 shadow-2xs flex flex-wrap items-center gap-3">
@@ -1361,7 +1351,7 @@ export default function App() {
                 {discovering ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Searching LinkedIn, Carrerlift & ATS...
+                    Searching LinkedIn, Careerlift & ATS...
                   </>
                 ) : (
                   <>
@@ -1391,7 +1381,6 @@ export default function App() {
           </div>
         )}
 
-        {/* ---------------- TAB 2: UPLOADED SHEETS, PDFs & PASTED JDs ONLY ---------------- */}
         {activeTab === "uploaded" && (
           <div className="space-y-6">
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -1402,15 +1391,14 @@ export default function App() {
                   </h2>
                   <p className="text-xs text-slate-500 mt-1">
                     Works with any column layout or row count. Filter by Role Level, Batch,
-                    Location (India / Remote / Outside India), or Keywords.
+                    Location, or Keywords.
                   </p>
                 </div>
 
-                {/* User-Customizable Sheet Extraction Filters */}
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5">
                   <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 uppercase tracking-wider">
                     <Filter className="h-3.5 w-3.5 text-teal-600" />
-                    Your Custom Filter Preferences (Applied to Upload & Results)
+                    Your Custom Filter Preferences
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <select
@@ -1454,7 +1442,7 @@ export default function App() {
                     type="text"
                     value={uploadKeywords}
                     onChange={(e) => setUploadKeywords(e.target.value)}
-                    placeholder="Optional keywords/synonyms (comma-separated, e.g. Backend, AI, Python, React, Analyst)"
+                    placeholder="Optional keywords (comma-separated, e.g. Backend, AI, Python, React)"
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-teal-500"
                   />
                 </div>
@@ -1516,7 +1504,7 @@ export default function App() {
                 />
                 <textarea
                   rows={5}
-                  placeholder="Optional: Paste job description (if left blank for email, AI writes pitch from Role + Resume)..."
+                  placeholder="Optional: Paste job description..."
                   value={rawJd}
                   onChange={(e) => setRawJd(e.target.value)}
                   className="w-full rounded-xl bg-slate-50/70 border border-slate-200 p-2.5 text-xs"
@@ -1565,9 +1553,7 @@ export default function App() {
                 {uploadedJobs.length === 0 ? (
                   <div className="text-center py-10 bg-white border border-dashed border-slate-300 rounded-2xl">
                     <p className="text-xs text-slate-600">
-                      No imported jobs match your current sheet filter above. Try switching{" "}
-                      <strong>Role Level</strong> or <strong>Location</strong> to{" "}
-                      <strong>All</strong>.
+                      No imported jobs match your current sheet filter. Try switching Role Level or Location to All.
                     </p>
                   </div>
                 ) : (
@@ -1580,14 +1566,13 @@ export default function App() {
           </div>
         )}
 
-        {/* ---------------- TAB 3: APPLIED & READY TRACKER ---------------- */}
         {activeTab === "applications" && (
           <div className="space-y-4">
             {portalReadyApps.length > 0 && (
               <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 text-xs text-sky-900 flex flex-wrap items-center justify-between gap-2">
                 <span>
                   <strong>Tip for Portals:</strong> Click the{" "}
-                  <strong>Auto-Apply AI Form & Resume Filler</strong> icon in your Chrome toolbar →{" "}
+                  <strong>Auto-Apply AI Form & Resume Filler</strong> extension icon in your Chrome toolbar →{" "}
                   <strong>2. Open Next 5 Portals (Background)</strong> to open 5 tabs quietly in
                   the background with zero pop-up blocks.
                 </span>
@@ -1598,8 +1583,7 @@ export default function App() {
               {applications.length === 0 ? (
                 <div className="text-center py-16">
                   <p className="text-sm text-slate-500">
-                    No applied or queued jobs yet. Apply from <strong>Online Search</strong> or{" "}
-                    <strong>Uploaded Sheets</strong>.
+                    No applied or queued jobs yet. Apply from Online Search or Uploaded Sheets.
                   </p>
                 </div>
               ) : (
@@ -1637,7 +1621,7 @@ export default function App() {
                                 app.apply_target
                               )
                             ) : (
-                              "—"
+                              ">—"
                             )}
                           </td>
                           <td className="px-5 py-4">
@@ -1653,7 +1637,7 @@ export default function App() {
                               }`}
                             >
                               {app.status === "APPROVED"
-                                ? "QUEUED FOR WORKER.PY"
+                                ? "QUEUED"
                                 : app.status === "PENDING_APPROVAL"
                                 ? "NEEDS REVIEW"
                                 : app.status}
@@ -1689,7 +1673,7 @@ export default function App() {
                                   ? "Sent via Email ✓"
                                   : app.status === "FAILED"
                                   ? "Check Email Config"
-                                  : "Run worker.py"}
+                                  : "Queued"}
                               </span>
                             )}
                           </td>
@@ -1703,7 +1687,6 @@ export default function App() {
           </div>
         )}
 
-        {/* ---------------- TAB 4: MY RESUME ---------------- */}
         {activeTab === "resume" && (
           <div className="max-w-xl mx-auto bg-white border border-slate-200/80 rounded-2xl p-8 space-y-5 shadow-2xs">
             <div>
@@ -1782,7 +1765,6 @@ export default function App() {
         )}
       </main>
 
-      {/* Review Modal (Email Outreach Only) */}
       {reviewItem && (
         <div className="fixed inset-0 bg-slate-900/30 backdrop-blur-xs z-50 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-xl">
@@ -1822,7 +1804,6 @@ export default function App() {
                 />
               </div>
 
-              {/* Visual Attachment Verification Card */}
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <FileText
