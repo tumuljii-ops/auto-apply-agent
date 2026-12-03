@@ -9,6 +9,7 @@ import {
   FileText,
   Filter,
   Globe,
+  HelpCircle,
   Loader2,
   LogOut,
   Mail,
@@ -20,6 +21,7 @@ import {
   Square,
   Trash2,
   Upload,
+  X,
   XCircle,
   Zap,
 } from "lucide-react";
@@ -259,6 +261,10 @@ export default function App() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
 
+  const [showSetupGuide, setShowSetupGuide] = useState(
+    () => localStorage.getItem("aa_hide_guide") !== "true"
+  );
+
   const [roleLevel, setRoleLevel] = useState("internship");
   const [degreeTrack, setDegreeTrack] = useState("btech");
   const [gradYear, setGradYear] = useState("");
@@ -310,6 +316,15 @@ export default function App() {
   const notify = (type, message) => {
     setBanner({ type, message });
     setTimeout(() => setBanner(null), 7000);
+  };
+
+  const toggleSetupGuide = (visible) => {
+    setShowSetupGuide(visible);
+    if (!visible) {
+      localStorage.setItem("aa_hide_guide", "true");
+    } else {
+      localStorage.removeItem("aa_hide_guide");
+    }
   };
 
   const saveDraftCache = (next) => {
@@ -501,6 +516,8 @@ export default function App() {
           method: "POST",
           body: JSON.stringify({ email, password }),
         });
+        localStorage.removeItem("aa_hide_guide");
+        setShowSetupGuide(true);
       }
       const res = await apiFetch("/auth/login", {
         method: "POST",
@@ -508,7 +525,7 @@ export default function App() {
       });
       localStorage.setItem("aa_token", res.access_token);
       setToken(res.access_token);
-      notify("success", "Welcome! Search live jobs online or upload a hiring sheet.");
+      notify("success", "Welcome! Follow the 3-step guide below to start auto-applying.");
     } catch (err) {
       notify("error", err.message);
     } finally {
@@ -716,7 +733,7 @@ export default function App() {
       localStorage.setItem("aa_resume_name", file.name);
       notify(
         "success",
-        "Latest resume saved permanently! All future emails & extension syncs will automatically use this PDF."
+        "Latest resume saved permanently! Now click '1. Sync Profile & Resume.pdf' in your Chrome extension."
       );
     } catch (err) {
       notify("error", err.message);
@@ -1085,7 +1102,16 @@ export default function App() {
             <span className="font-semibold tracking-tight text-slate-800">Auto-Apply AI</span>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
+            {!showSetupGuide && (
+              <button
+                onClick={() => toggleSetupGuide(true)}
+                className="flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full border bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100 transition cursor-pointer"
+              >
+                <HelpCircle className="h-3.5 w-3.5" /> Setup Guide
+              </button>
+            )}
+
             <a
               href="/extension.zip"
               download="auto-apply-extension.zip"
@@ -1133,6 +1159,106 @@ export default function App() {
           </div>
         )}
 
+        {/* First-Time Onboarding & Chrome Extension Setup Card */}
+        {showSetupGuide && (
+          <div className="mb-6 bg-white border border-sky-200/90 rounded-2xl p-6 shadow-xs">
+            <div className="flex items-start justify-between gap-4 mb-4">
+              <div>
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-sky-700 bg-sky-50 border border-sky-200 px-2.5 py-0.5 rounded-full mb-2">
+                  Quick Start Guide (One-Time Setup)
+                </div>
+                <h2 className="text-base font-semibold text-slate-800">
+                  How to Set Up & Auto-Apply Across Emails + External Portals
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Recruiter emails send automatically in the background. External job portals use our
+                  Chrome Extension so you never hit pop-up blockers or re-type forms.
+                </p>
+              </div>
+              <button
+                onClick={() => toggleSetupGuide(false)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-800 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/70 cursor-pointer shrink-0"
+              >
+                <X className="h-3.5 w-3.5" /> Hide Guide
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {/* Step 1 */}
+              <div className="p-4 rounded-xl bg-slate-50/90 border border-slate-200/80 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-xs font-bold text-teal-700">STEP 1 · UPLOAD RESUME</span>
+                    {resumeUploaded && resumeFileReady && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                        DONE ✓
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed mb-3">
+                    Upload your <strong>.pdf</strong> resume once in <strong>My Resume</strong>. It is
+                    saved permanently and attached to every outgoing email & portal form.
+                  </p>
+                </div>
+                <button
+                  onClick={() => setActiveTab("resume")}
+                  className="w-full py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {resumeUploaded && resumeFileReady ? "View / Replace Resume" : "Go to My Resume →"}
+                </button>
+              </div>
+
+              {/* Step 2 */}
+              <div className="p-4 rounded-xl bg-slate-50/90 border border-slate-200/80 flex flex-col justify-between">
+                <div>
+                  <div className="text-xs font-bold text-sky-700 mb-1.5">
+                    STEP 2 · INSTALL CHROME EXTENSION
+                  </div>
+                  <ol className="text-xs text-slate-600 space-y-1 list-decimal list-inside leading-relaxed mb-3">
+                    <li>Download & unzip <strong>extension.zip</strong>.</li>
+                    <li>
+                      Open <code>chrome://extensions</code> → enable <strong>Developer mode</strong>{" "}
+                      (top-right).
+                    </li>
+                    <li>
+                      Click <strong>Load unpacked</strong> → select the unzipped folder.
+                    </li>
+                  </ol>
+                </div>
+                <a
+                  href="/extension.zip"
+                  download="auto-apply-extension.zip"
+                  className="w-full py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download extension.zip
+                </a>
+              </div>
+
+              {/* Step 3 */}
+              <div className="p-4 rounded-xl bg-slate-50/90 border border-slate-200/80 flex flex-col justify-between">
+                <div>
+                  <div className="text-xs font-bold text-indigo-700 mb-1.5">
+                    STEP 3 · SYNC & OPEN 5 PORTALS AT ONCE
+                  </div>
+                  <ol className="text-xs text-slate-600 space-y-1 list-decimal list-inside leading-relaxed mb-3">
+                    <li>
+                      Pin the extension icon, enter your login email/password, and click{" "}
+                      <strong>1. Sync Profile & Resume.pdf</strong>.
+                    </li>
+                    <li>
+                      Click <strong>Apply to All</strong> on any jobs here, then click{" "}
+                      <strong>2. Open Next 5 Portals (Background)</strong> in the extension.
+                    </li>
+                  </ol>
+                </div>
+                <div className="text-[11px] font-medium text-slate-500 bg-white border border-slate-200 rounded-lg px-3 py-2 text-center">
+                  Opens 5 tabs quietly in background & auto-fills!
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {batchProgress && (
           <div className="mb-6 p-4 rounded-2xl bg-sky-50 border border-sky-200 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3 text-sm text-sky-900">
@@ -1164,7 +1290,7 @@ export default function App() {
           </div>
         )}
 
-        {(!resumeUploaded || !resumeFileReady) && (
+        {(!resumeUploaded || !resumeFileReady) && !showSetupGuide && (
           <div className="mb-6 p-4 rounded-2xl bg-teal-50/80 border border-teal-200/80 flex flex-wrap items-center justify-between gap-4">
             <div className="text-sm text-teal-900">
               <strong>Step 1:</strong> Upload your PDF resume so the agent knows your real
